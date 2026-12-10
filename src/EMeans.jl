@@ -8,4 +8,8 @@ The implementation plan lives in `docs/PLAN.md`.
 """
 module EMeans
 
+export Recipe, scheduled_alpha
+
+include("recipe.jl")
+
 end # module
