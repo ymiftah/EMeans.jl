@@ -410,19 +410,23 @@ line. M4 changes no behaviour, so M1–M3 tests are its regression suite.
 - **Backends.** The same suite runs with `Array` and `JLArray` in CI; CUDA
   runs are manual until a GPU runner exists.
 
-## 9. Open questions
+## 9. Decisions
 
-1. **Label for points left out by subsampling.** Proposed: `0`, the natural
-   1-based counterpart of the reference's `-1`. Alternative: assign them in a
-   final pass so every label is valid.
-2. **Seeding API.** The reference derives all randomness from an integer
-   seed. Proposed: accept `rng` like Clustering.jl and draw per-pass seeds
-   from it, giving up cross-language seed parity.
-3. **GPU sort dependency.** AcceleratedKernels.jl versus a per-backend sort
+Settled at plan review:
+
+1. **Label for points left out by subsampling:** `0`, the 1-based counterpart
+   of the reference's `-1`.
+2. **Seeding:** accept `rng` like Clustering.jl and draw per-pass seeds from
+   it. Cross-language seed parity is given up.
+3. **Element type:** Float64 state is allowed when the input is Float64, where
+   the reference always narrows to Float32.
+4. **Clustering.jl** is a hard dependency.
+5. **Naming:** `EMeans.jl` and `emeans`, by analogy with `kmeans`.
+
+Still open:
+
+1. **GPU sort dependency.** AcceleratedKernels.jl versus a per-backend sort
    through package extensions. Decided in M4 by benchmark.
-4. **Element type.** Proposed: allow Float64 state when the input is Float64,
-   where the reference always narrows to Float32.
-5. **Upstreaming.** Whether to propose `emeans` to Clustering.jl once stable,
+2. **Upstreaming.** Whether to propose `emeans` to Clustering.jl once stable,
    or keep a separate package. A separate package is assumed here because of
    the KA dependency.
-6. **Naming.** `EMeans.jl` and `emeans`, by analogy with `kmeans`.
