@@ -1,0 +1,6 @@
+name = "EMeans"
+uuid = "5b246c49-7d27-4471-b465-8bffca133eeb"
+version = "0.1.0-DEV"
+
+[compat]
+julia = "1.10"
