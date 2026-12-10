@@ -4,7 +4,7 @@ A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/co
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-**Status: planning.** Nothing is implemented yet. See
+**Status: early development.** Only the training recipe (M0) is implemented. See
 [`docs/PLAN.md`](docs/PLAN.md) for the implementation plan.
 
 Goals:

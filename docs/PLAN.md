@@ -394,8 +394,8 @@ line. M4 changes no behaviour, so M1–M3 tests are its regression suite.
 ## 8. Validation
 
 - **Golden values.** A small Python script (kept under `test/reference/`)
-  dumps recipe outputs and the schedule to JSON; the Julia tests compare
-  exactly for integers and to 1 ulp for floats.
+  dumps recipe outputs and the schedule to a TSV file; the Julia tests compare
+  exactly for integers and to a relative tolerance of 1e-12 for floats.
 - **Deterministic unit tests.** EMA update against the closed form; split
   geometry; candidate and donor ordering; epoch-row arithmetic; tie-breaking.
 - **Lloyd equivalence.** `batch_size = n`, `alpha0 = 1`, revival off, one
