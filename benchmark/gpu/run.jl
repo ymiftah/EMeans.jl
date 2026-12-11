@@ -3,13 +3,12 @@
 #     julia --project=benchmark/gpu -t 4 benchmark/gpu/run.jl OUTDIR [DEVICE]
 #
 # DEVICE is the GPU package, Metal by default (CUDA, AMDGPU or oneAPI work
-# once added to benchmark/gpu/Project.toml). Writes `metal.tsv` to OUTDIR:
+# once added to the active environment). Writes `<device>.tsv` to OUTDIR:
 # for each dataset of benchmark/run.jl, the time and the sum of squared
 # distances (SSE) of `emeans` (5 passes, both batch laws), `emeans_balanced`
-# and `assign`, on the host and on the device; and `metal_stages.tsv`, the
+# and `assign`, on the host and on the device; and `<device>_stages.tsv`, the
 # time of one block of points through each stage of a pass. Every run starts
-# from the same points and seeds as benchmark/run.jl. The file names keep
-# "metal" whatever the device.
+# from the same points and seeds as benchmark/run.jl.
 using EMeans
 using EMeans:
     KernelWorkspace,
@@ -108,12 +107,12 @@ function main(outdir, device="Metal")
     BLAS.set_num_threads(Threads.nthreads())
     mkpath(outdir)
     Device = device_array(device)
-    return Base.invokelatest(run, outdir, Device)
+    return Base.invokelatest(run, outdir, Device, lowercase(device))
 end
 
-function run(outdir, Device)
+function run(outdir, Device, prefix="metal")
     backend = KA.get_backend(Device(zeros(Float32, 1)))
-    results = open(joinpath(outdir, "metal.tsv"), "w")
+    results = open(joinpath(outdir, "$(prefix).tsv"), "w")
     println(results, "dataset\tmethod\thost_seconds\tdevice_seconds\thost_sse\tdevice_sse")
     function report(dataset, method, host_seconds, device_seconds, host_sse, device_sse)
         line = join(
@@ -180,7 +179,7 @@ function run(outdir, Device)
         report(name, "assign", th, td, sse_of(rh[2]), sse_of(rd[2]))
     end
     close(results)
-    open(joinpath(outdir, "metal_stages.tsv"), "w") do io
+    open(joinpath(outdir, "$(prefix)_stages.tsv"), "w") do io
         header = "dataset\td\tk\tstage\thost_ms\tdevice_ms"
         println(io, header)
         println(header)
