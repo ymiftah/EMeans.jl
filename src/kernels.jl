@@ -8,17 +8,18 @@
 const DEVICE_GRAM_BUDGET = 2^26
 
 "Scratch memory on a KernelAbstractions backend; see `AssignWorkspace`."
-struct KernelWorkspace{T<:AbstractFloat,B,M<:AbstractMatrix{T},V<:AbstractVector{T},VI} <:
-       AbstractWorkspace{T}
+struct KernelWorkspace{
+    T<:AbstractFloat,B,M<:AbstractMatrix{T},V<:AbstractVector{T},VI,VI32
+} <: AbstractWorkspace{T}
     backend::B
     rows::M                 # d × chunk
-    gram::M                 # k × chunk
+    gram::M                 # chunk × k (row-major by point for coalesced select)
     distances::V
     labels::VI
     second_distances::V
     second_labels::VI
-    index::VI               # columns to gather, on the device
-    host_index::Vector{Int}
+    index::VI32             # columns to gather, on the device (Int32)
+    host_index::Vector{Int32}
     # One readback per block serves the zero check, the labels the caller
     # wants, the grouping and the objective (see `assign_block!`).
     host_labels::Vector{Int}    # chunk + 1: the last slot carries the objective
@@ -26,11 +27,11 @@ struct KernelWorkspace{T<:AbstractFloat,B,M<:AbstractMatrix{T},V<:AbstractVector
     block_sum::M            # 1 × 1
     host_batch_counts::Vector{Float64}
     # Grouping of the block by label, for `accumulate_loaded!`.
-    host_order::Vector{Int}
-    host_offsets::Vector{Int}   # k + 1
-    host_cursor::Vector{Int}    # k
-    order::VI               # points grouped by cluster
-    offsets::VI             # cluster j owns order[offsets[j]:offsets[j+1]-1]
+    host_order::Vector{Int32}
+    host_offsets::Vector{Int32} # k + 1
+    host_cursor::Vector{Int32}  # k
+    order::VI32             # points grouped by cluster
+    offsets::VI32           # cluster j owns order[offsets[j]:offsets[j+1]-1]
     projection::V           # ⟨x − c_a, u_a⟩ of each point
 end
 
@@ -40,6 +41,7 @@ function KernelWorkspace{T}(
     k::Integer,
     chunk_size::Union{Nothing,Integer}=nothing;
     max_points::Integer=typemax(Int),
+    minimal::Bool=false,
 ) where {T}
     chunk = if chunk_size === nothing
         min(clamp(DEVICE_GRAM_BUDGET ÷ Int(k), 1, 65536), max(Int(max_points), 1))
@@ -48,30 +50,33 @@ function KernelWorkspace{T}(
             throw(ArgumentError("chunk_size must be positive, got $chunk_size"))
         Int(chunk_size)
     end
-    rows = KA.zeros(backend, T, d, chunk)
-    gram = KA.zeros(backend, T, k, chunk)
+    rows = minimal ? KA.zeros(backend, T, 0, 0) : KA.zeros(backend, T, d, chunk)
+    gram = KA.zeros(backend, T, chunk, k)
     distances = KA.zeros(backend, T, chunk)
     labels = KA.zeros(backend, Int, chunk + 1)
-    return KernelWorkspace{T,typeof(backend),typeof(rows),typeof(distances),typeof(labels)}(
+    index = KA.zeros(backend, Int32, minimal ? 0 : chunk)
+    return KernelWorkspace{
+        T,typeof(backend),typeof(gram),typeof(distances),typeof(labels),typeof(index)
+    }(
         backend,
         rows,
         gram,
         distances,
         labels,
-        KA.zeros(backend, T, chunk),
-        KA.zeros(backend, Int, chunk),
-        KA.zeros(backend, Int, chunk),
-        Vector{Int}(undef, chunk),
-        Vector{Int}(undef, chunk + 1),
+        KA.zeros(backend, T, minimal ? 0 : chunk),
+        KA.zeros(backend, Int, minimal ? 0 : chunk),
+        index,
+        Vector{Int32}(undef, minimal ? 0 : chunk),
+        Vector{Int}(undef, minimal ? 0 : chunk + 1),
         zeros(1),
         KA.zeros(backend, T, 1, 1),
-        zeros(k),
-        Vector{Int}(undef, chunk),
-        Vector{Int}(undef, k + 1),
-        Vector{Int}(undef, k),
-        KA.zeros(backend, Int, chunk),
-        KA.zeros(backend, Int, k + 1),
-        KA.zeros(backend, T, chunk),
+        zeros(minimal ? 0 : k),
+        Vector{Int32}(undef, minimal ? 0 : chunk),
+        Vector{Int32}(undef, minimal ? 0 : k + 1),
+        Vector{Int32}(undef, minimal ? 0 : k),
+        KA.zeros(backend, Int32, minimal ? 0 : chunk),
+        KA.zeros(backend, Int32, minimal ? 0 : k + 1),
+        KA.zeros(backend, T, minimal ? 0 : chunk),
     )
 end
 
@@ -98,9 +103,15 @@ sync_host(ws::KernelWorkspace) = ws.backend isa KA.CPU && KA.synchronize(ws.back
 function load_points!(
     ws::KernelWorkspace, X::AbstractMatrix, index, first::Integer, len::Integer
 )
+    if index isa AbstractUnitRange{<:Integer} && eltype(X) === eltype(ws.rows)
+        start = index[first]
+        copyto!(view(ws.rows, :, 1:len), view(X, :, start:(start + len - 1)))
+        sync_host(ws)
+        return nothing
+    end
     host = ws.host_index
     @inbounds for i in 1:len
-        host[i] = index[first + i - 1]
+        host[i] = Int32(index[first + i - 1])
     end
     copyto!(ws.index, 1, host, 1, len)
     gather_kernel!(ws.backend)(ws.rows, X, ws.index; ndrange=(size(ws.rows, 1), len))
@@ -116,40 +127,106 @@ end
     @Const(gram),
     @Const(cnorm),
     @Const(rows),
-    second::Bool,
-    raw::Bool,
-)
+    ::Val{SECOND},
+    ::Val{RAW},
+) where {SECOND,RAW}
     i = @index(Global, Linear)
     @inbounds begin
         T = eltype(distances)
-        score, label = T(Inf), 0
-        score2, label2 = T(Inf), 0
-        for j in axes(gram, 1)
-            s = cnorm[j] - 2 * gram[j, i]
-            if s < score
-                score2, label2 = score, label
-                score, label = s, j
-            elseif s < score2
-                score2, label2 = s, j
+        k = Int32(size(gram, 2))
+        score, label = T(Inf), Int32(0)
+        score2, label2 = T(Inf), Int32(0)
+        j = Int32(1)
+        k4 = k - Int32(3)
+        while j <= k4
+            s0 = cnorm[j] + gram[i, j]
+            s1 = cnorm[j + Int32(1)] + gram[i, j + Int32(1)]
+            s2 = cnorm[j + Int32(2)] + gram[i, j + Int32(2)]
+            s3 = cnorm[j + Int32(3)] + gram[i, j + Int32(3)]
+            if SECOND
+                if s0 < score2
+                    if s0 < score
+                        score2, label2 = score, label
+                        score, label = s0, j
+                    else
+                        score2, label2 = s0, j
+                    end
+                end
+                if s1 < score2
+                    if s1 < score
+                        score2, label2 = score, label
+                        score, label = s1, j + Int32(1)
+                    else
+                        score2, label2 = s1, j + Int32(1)
+                    end
+                end
+                if s2 < score2
+                    if s2 < score
+                        score2, label2 = score, label
+                        score, label = s2, j + Int32(2)
+                    else
+                        score2, label2 = s2, j + Int32(2)
+                    end
+                end
+                if s3 < score2
+                    if s3 < score
+                        score2, label2 = score, label
+                        score, label = s3, j + Int32(3)
+                    else
+                        score2, label2 = s3, j + Int32(3)
+                    end
+                end
+            else
+                if s0 < score
+                    score, label = s0, j
+                end
+                if s1 < score
+                    score, label = s1, j + Int32(1)
+                end
+                if s2 < score
+                    score, label = s2, j + Int32(2)
+                end
+                if s3 < score
+                    score, label = s3, j + Int32(3)
+                end
             end
+            j += Int32(4)
+        end
+        while j <= k
+            s = cnorm[j] + gram[i, j]
+            if SECOND
+                if s < score2
+                    if s < score
+                        score2, label2 = score, label
+                        score, label = s, j
+                    else
+                        score2, label2 = s, j
+                    end
+                end
+            else
+                if s < score
+                    score, label = s, j
+                end
+            end
+            j += Int32(1)
         end
         xnorm = zero(T)
-        if !raw
+        if !RAW
             for l in axes(rows, 1)
                 xnorm += abs2(rows[l, i])
             end
         end
         dist = score + xnorm
-        if label != 0 && isfinite(dist)
-            distances[i] = raw ? dist : max(dist, zero(T))
-            labels[i] = label
+        if label != Int32(0) && isfinite(dist)
+            distances[i] = RAW ? dist : max(dist, zero(T))
+            labels[i] = Int(label)
         else
             distances[i] = T(Inf)
             labels[i] = 0             # reported by the caller
         end
-        if second
-            second_distances[i] = raw ? score2 : max(score2 + xnorm, zero(T))
-            second_labels[i] = label2
+        if SECOND
+            second_distances[i] = RAW ? score2 : max(score2 + xnorm, zero(T))
+            second_labels[i] = Int(label2)
         end
     end
 end
@@ -173,29 +250,81 @@ function assign_block!(
     cnorm::AbstractVector{T};
     second::Bool=false,
     raw::Bool=false,
+    need_objective::Bool=true,
+    rows::AbstractMatrix{T}=view(ws.rows, :, 1:m),
 ) where {T}
-    # Only the columns in use: a repair round or a last batch can hold far
+    # Only the rows in use: a repair round or a last batch can hold far
     # fewer points than the buffer.
-    mul!(view(ws.gram, :, 1:m), centers', view(ws.rows, :, 1:m))
-    select_kernel!(ws.backend)(
-        ws.labels,
-        ws.distances,
-        ws.second_labels,
-        ws.second_distances,
-        ws.gram,
-        cnorm,
-        ws.rows,
-        second,
-        raw;
-        ndrange=m,
-    )
-    sum!(ws.block_sum, reshape(view(ws.distances, 1:m), 1, m))
-    objective_kernel!(ws.backend)(ws.labels, ws.block_sum, Int(m); ndrange=1)
-    sync_host(ws)
-    # The only readback of the block: it waits for the kernels above.
-    copyto!(ws.host_labels, 1, ws.labels, 1, m + 1)
-    ws.host_objective[1] = Float64(bits_float(T, ws.host_labels[m + 1]))
-    any(iszero, view(ws.host_labels, 1:m)) && throw_no_nearest()
+    mul!(view(ws.gram, 1:m, :), rows', centers, T(-2), T(0))
+    if second
+        if raw
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                ws.gram,
+                cnorm,
+                rows,
+                Val(true),
+                Val(true);
+                ndrange=m,
+            )
+        else
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                ws.gram,
+                cnorm,
+                rows,
+                Val(true),
+                Val(false);
+                ndrange=m,
+            )
+        end
+    else
+        if raw
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                ws.gram,
+                cnorm,
+                rows,
+                Val(false),
+                Val(true);
+                ndrange=m,
+            )
+        else
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                ws.gram,
+                cnorm,
+                rows,
+                Val(false),
+                Val(false);
+                ndrange=m,
+            )
+        end
+    end
+    if need_objective
+        sum!(ws.block_sum, reshape(view(ws.distances, 1:m), 1, m))
+        objective_kernel!(ws.backend)(ws.labels, ws.block_sum, Int(m); ndrange=1)
+        sync_host(ws)
+        # The only readback of the block: it waits for the kernels above.
+        copyto!(ws.host_labels, 1, ws.labels, 1, m + 1)
+        ws.host_objective[1] = Float64(bits_float(T, ws.host_labels[m + 1]))
+        any(iszero, view(ws.host_labels, 1:m)) && throw_no_nearest()
+    else
+        sync_host(ws)
+        any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
+    end
     return nothing
 end
 
@@ -224,19 +353,20 @@ function group_by_label!(ws::KernelWorkspace, len::Integer)
     labels, order = ws.host_labels, ws.host_order
     offsets, cursor = ws.host_offsets, ws.host_cursor
     k = length(cursor)
-    fill!(offsets, 0)
+    fill!(offsets, Int32(0))
     for i in 1:len             # checked: a label outside 1:k is a bug upstream
-        offsets[labels[i] + 1] += 1
+        offsets[labels[i] + 1] += Int32(1)
     end
-    offsets[1] = 1
+    offsets[1] = Int32(1)
     @inbounds for j in 1:k
         offsets[j + 1] += offsets[j]
         cursor[j] = offsets[j]
     end
-    for i in 1:len
+    @inbounds for i in 1:len
         a = labels[i]
-        order[cursor[a]] = i
-        cursor[a] += 1
+        pos = cursor[a]
+        order[pos] = Int32(i)
+        cursor[a] = pos + Int32(1)
     end
     return nothing
 end
@@ -272,17 +402,19 @@ end
 )
     l, j = @index(Global, NTuple)
     @inbounds begin
-        T = eltype(rows)
         first, last = offsets[j], offsets[j + 1] - 1
+        first > last && return
+        T = eltype(rows)
         total = zero(T)
         axis_total = zero(T)
         margin_sum = zero(T)
+        c_lj = axis_sums !== nothing ? centers[l, j] : zero(T)
         for t in first:last
             i = order[t]
             x = rows[l, i]
             total += x
             if axis_sums !== nothing
-                axis_total += projection[i] * (x - centers[l, j])
+                axis_total += projection[i] * (x - c_lj)
             end
             if removal !== nothing && l == 1
                 margin = second_distances[i] - distances[i]
@@ -341,29 +473,39 @@ function accumulate_loaded!(
     return nothing
 end
 
-@kernel function ema_kernel!(
-    centers, usage, @Const(sums), @Const(counts), alpha, decay, replace::Bool
-)
-    j = @index(Global, Linear)
+@kernel function ema_centers_kernel!(
+    centers, @Const(usage), @Const(sums), @Const(counts), alpha, decay, ::Val{REPLACE}
+) where {REPLACE}
+    l, j = @index(Global, NTuple)
     @inbounds begin
-        T = eltype(centers)
         count = counts[j]
         if count > 0
-            retained = replace ? zero(T) : usage[j] * decay
+            T = eltype(centers)
+            retained = REPLACE ? zero(T) : usage[j] * decay
             added = alpha * T(count)
             mass = retained + added
             weight = added / mass
+            mean_val = T(sums[l, j] / count)
             if weight == 1
-                for l in axes(centers, 1)
-                    centers[l, j] = sums[l, j] / count
-                end
+                centers[l, j] = mean_val
             else
-                for l in axes(centers, 1)
-                    centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
-                end
+                centers[l, j] += weight * (mean_val - centers[l, j])
             end
-            usage[j] = mass
-        elseif !replace
+        end
+    end
+end
+
+@kernel function ema_usage_kernel!(
+    usage, @Const(counts), alpha, decay, ::Val{REPLACE}
+) where {REPLACE}
+    j = @index(Global, Linear)
+    @inbounds begin
+        T = eltype(usage)
+        count = counts[j]
+        if count > 0
+            retained = REPLACE ? zero(T) : usage[j] * decay
+            usage[j] = retained + alpha * T(count)
+        elseif !REPLACE
             usage[j] *= decay
         end
     end
@@ -372,34 +514,60 @@ end
 function ema_update!(
     ws::KernelWorkspace{T}, centers, usage, sums, counts, alpha::Float64
 ) where {T}
-    ema_kernel!(ws.backend)(
-        centers,
-        usage,
-        sums,
-        counts,
-        T(alpha),
-        T(1.0 - alpha),
-        alpha == 1;
-        ndrange=length(usage),
-    )
+    a, d = T(alpha), T(1.0 - alpha)
+    if alpha == 1
+        ema_centers_kernel!(ws.backend)(
+            centers, usage, sums, counts, a, d, Val(true); ndrange=size(centers)
+        )
+        ema_usage_kernel!(ws.backend)(usage, counts, a, d, Val(true); ndrange=length(usage))
+    else
+        ema_centers_kernel!(ws.backend)(
+            centers, usage, sums, counts, a, d, Val(false); ndrange=size(centers)
+        )
+        ema_usage_kernel!(ws.backend)(
+            usage, counts, a, d, Val(false); ndrange=length(usage)
+        )
+    end
     sync_host(ws)
     return nothing
 end
 
 @kernel function axes_kernel!(stats, batch, cluster_axes, @Const(counts), weight)
-    j = @index(Global, Linear)
-    @inbounds if counts[j] > 0
-        T = eltype(stats)
-        norm2 = zero(T)
-        for l in axes(stats, 1)
-            stats[l, j] += weight * batch[l, j]
-            norm2 += abs2(stats[l, j])
-            batch[l, j] = 0
-        end
-        if norm2 > 0
-            inverse = 1 / sqrt(norm2)
-            for l in axes(stats, 1)
-                cluster_axes[l, j] = stats[l, j] * inverse
+    tid = @index(Local, Linear)
+    j = @index(Group, Linear)
+    B = @groupsize()[1]
+    T = eltype(stats)
+    smem = @localmem eltype(stats) (@groupsize()[1],)
+    @inbounds begin
+        if counts[j] > 0
+            d = size(stats, 1)
+            local_norm2 = zero(T)
+            l = tid
+            while l <= d
+                v = stats[l, j] + weight * batch[l, j]
+                stats[l, j] = v
+                batch[l, j] = zero(T)
+                local_norm2 += abs2(v)
+                l += B
+            end
+            smem[tid] = local_norm2
+            @synchronize()
+            stride = B >> 1
+            while stride > 0
+                if tid <= stride
+                    smem[tid] += smem[tid + stride]
+                end
+                @synchronize()
+                stride >>= 1
+            end
+            norm2 = smem[1]
+            if norm2 > 0
+                inverse = one(T) / sqrt(norm2)
+                l = tid
+                while l <= d
+                    cluster_axes[l, j] = stats[l, j] * inverse
+                    l += B
+                end
             end
         end
     end
@@ -408,9 +576,21 @@ end
 function axes_update!(
     ws::KernelWorkspace{T}, stats, batch, cluster_axes, counts, weight::Float64
 ) where {T}
-    axes_kernel!(ws.backend)(
-        stats, batch, cluster_axes, counts, T(weight); ndrange=length(counts)
-    )
+    d, k = size(stats)
+    w = T(weight)
+    if d <= 32
+        axes_kernel!(ws.backend, 32)(stats, batch, cluster_axes, counts, w; ndrange=(32 * k,))
+    elseif d <= 64
+        axes_kernel!(ws.backend, 64)(stats, batch, cluster_axes, counts, w; ndrange=(64 * k,))
+    elseif d <= 128
+        axes_kernel!(ws.backend, 128)(
+            stats, batch, cluster_axes, counts, w; ndrange=(128 * k,)
+        )
+    else
+        axes_kernel!(ws.backend, 256)(
+            stats, batch, cluster_axes, counts, w; ndrange=(256 * k,)
+        )
+    end
     sync_host(ws)
     return nothing
 end
