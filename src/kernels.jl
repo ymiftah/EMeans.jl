@@ -134,9 +134,9 @@ function assign_block!(
     second::Bool=false,
     raw::Bool=false,
 ) where {T}
-    # The whole buffer is multiplied; columns past `m` hold stale points and
-    # are ignored.
-    mul!(ws.gram, centers', ws.rows)
+    # Only the columns in use: a repair round or a last batch can hold far
+    # fewer points than the buffer.
+    mul!(view(ws.gram, :, 1:m), centers', view(ws.rows, :, 1:m))
     select_kernel!(ws.backend)(
         ws.labels,
         ws.distances,

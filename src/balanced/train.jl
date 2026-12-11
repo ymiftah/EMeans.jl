@@ -81,6 +81,7 @@ function assign_biased(
     chunk_size::Union{Nothing,Integer}=nothing,
     kernels::Bool=false,
 )
+    centers, bias, X = one_based(centers), one_based(bias), one_based(X)
     d, k = size(centers)
     size(X, 1) == d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), the centroids have $d"))
@@ -180,6 +181,15 @@ function emeans_balanced(
     kernels::Bool=false,
     kwargs...,
 )
+    X = one_based(X)
+    for key in keys(kwargs)
+        key in BALANCED_KEYWORDS || throw(
+            ArgumentError(
+                "emeans_balanced has no keyword $key; the training keywords are " *
+                join(BALANCED_KEYWORDS, ", "),
+            ),
+        )
+    end
     d, n = size(X)
     1 <= k <= n ||
         throw(ArgumentError("k must be between 1 and the number of points $n, got $k"))

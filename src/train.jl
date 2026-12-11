@@ -82,6 +82,7 @@ function emeans(
     display::Symbol=:none,
     kernels::Bool=false,
 )
+    X = one_based(X)
     d, n = size(X)
     1 <= k <= n ||
         throw(ArgumentError("k must be between 1 and the number of points $n, got $k"))
@@ -206,6 +207,7 @@ function training_subset(X, k, max_points_per_centroid, rng)
 end
 
 function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
+    init = one_based(init)
     size(init) == (size(X, 1), k) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(init)), expected $((size(X, 1), k))"

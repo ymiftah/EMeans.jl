@@ -215,10 +215,25 @@ end
 "`centers` as a `T` matrix on `backend`."
 function centers_on(backend, ::Type{T}, centers::AbstractMatrix) where {T}
     if KA.get_backend(centers) == backend
-        return eltype(centers) === T ? centers : T.(centers)
+        centers isa DenseMatrix{T} && return centers
+        # Another element type, or a view or other wrapper: a dense copy.
+        return copyto!(similar(centers, T, size(centers)), centers)
     end
     return to_backend(backend, convert(Matrix{T}, host_array(centers)))
 end
+
+"""
+    one_based(A)
+
+`A` itself, or for an array whose axes do not start at 1 a view of it that is
+indexed from 1. The code below addresses points by their position `1:n`, as
+the labels, the dense buffers, BLAS and the device kernels do, so arrays with
+other axes are translated once, where they enter.
+"""
+function one_based(A::AbstractArray)
+    return Base.has_offset_axes(A) ? view(A, map(UnitRange, axes(A))...) : A
+end
+one_based(A::Array) = A
 
 """
     assign(centers, X; spherical=false, chunk_size=nothing) -> (labels, distances)
@@ -245,6 +260,7 @@ function assign(
     chunk_size::Union{Nothing,Integer}=nothing,
     kernels::Bool=false,
 )
+    centers, X = one_based(centers), one_based(X)
     d, k = size(centers)
     size(X, 1) == d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), the centroids have $d"))

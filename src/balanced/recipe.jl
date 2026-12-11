@@ -113,6 +113,29 @@ end
 
 Resolve the plan of [`emeans_balanced`](@ref), which documents the keywords.
 """
+# Keywords of the `BalancedRecipe` constructor, which `emeans_balanced` forwards.
+const BALANCED_KEYWORDS = (
+    :nepochs,
+    :polish_epochs,
+    :batch_law,
+    :batch_size,
+    :alpha0,
+    :alpha_min_factor,
+    :u,
+    :polish_u_cap,
+    :lower_factor,
+    :upper_factor,
+    :cap,
+    :cap_factor,
+    :cap_rounds,
+    :cap_anneal,
+    :cap_phase,
+    :unused_threshold,
+    :inplace_quantile,
+    :donor_rule,
+    :split_eps,
+)
+
 function BalancedRecipe(
     n::Integer,
     d::Integer,
@@ -183,8 +206,7 @@ function BalancedRecipe(
     if alpha0 === nothing
         step = step_law(n, k, train_epochs, batch)
     else
-        (isfinite(alpha0) && alpha0 > 0) ||
-            throw(ArgumentError("alpha0 must be positive and finite, got $alpha0"))
+        0 < alpha0 <= 1 || throw(ArgumentError("alpha0 must be in (0, 1], got $alpha0"))
         step = Float64(alpha0)
     end
     steps_per_pass = n ÷ batch
