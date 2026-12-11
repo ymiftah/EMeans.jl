@@ -403,12 +403,40 @@ Each milestone is one pull request with its tests.
 Status: M0 to M7 are implemented. Open items from them:
 
 - M4: the kernels have not been run on a real GPU.
+- M8 was evaluated and nothing from it was kept; see "M8 outcome" below.
 - M7: the package is prepared for registration (metadata, compat bounds, Aqua
   checks, TagBot) but not registered; the version is still `0.1.0-DEV`. The
   documentation is built in CI and not published.
 
 M1 to M3 are the algorithm and can be reviewed against the Python line by
 line. M4 changes no behaviour, so M1–M3 tests are its regression suite.
+
+### M8 outcome
+
+M8 keeps an item only with a benchmark showing a gain. The two items that can
+run without a GPU were measured on the CPU backend (4 cores, one batch of `m`
+points, best of 3) and were not kept. The code of the experiment is not in the
+repository.
+
+| `d`, `k`, `m` | Product + search (current) | Fused kernel | `Float32` product | `Float16` product |
+|:--|--:|--:|--:|--:|
+| 64, 1024, 16384 | 16 ms | 108 ms | 9 ms | 565 ms |
+| 128, 4096, 8192 | 54 ms | 494 ms | 17 ms | 2617 ms |
+| 16, 256, 16384 | 3.4 ms | 5.8 ms | 1.9 ms | 27 ms |
+
+- **Fused assignment kernel** (one kernel computing the inner products and
+  the nearest centroid, without the `k × chunk` buffer): same labels, 1.7 to
+  9 times slower on the CPU than the BLAS product followed by the search
+  kernel. Not kept. It saves memory on a device and could still pay there;
+  that needs a GPU to decide.
+- **Float16 operands**: on the CPU a half-precision product falls back to
+  generic code, 14 to 150 times slower than BLAS. Not kept. The gain the
+  reference reports is on GPUs with half-precision matrix products.
+- **Metal, AMDGPU, oneAPI and CUDA validation**, **multi-GPU**: not
+  attempted. No GPU was available where this work was done.
+
+Whoever has a GPU should first run the test suite and `benchmark/run.jl` with
+a device array, then revisit the two rejected items there.
 
 ## 8. Validation
 
