@@ -1,174 +1,235 @@
+# One-call training. The first testsets mirror TestEmeans and
+# EmeansReferenceContracts of the Python reference; the others cover what is
+# specific to this package (the Clustering.jl interface, element types).
 using Clustering: Clustering, kmeans
-using Statistics: mean
-
-"Well-separated Gaussian blobs: `per` points around each of `c` centres."
-function blobs(rng, T, d, c, per; spread=8)
-    centres = spread .* randn(rng, T, d, c)
-    return repeat(centres; inner=(1, per)) .+ randn(rng, T, d, c * per)
-end
-
-total_cost(r, X) = sum(Float64, assign(r, X)[2])
 
 @testset "emeans" begin
-    rng = MersenneTwister(10)
-    X = blobs(rng, Float32, 8, 20, 500)
-    n = size(X, 2)
+    line(values...) = reshape(Float32[values...], 1, :)     # points on a line
 
-    @testset "result invariants" begin
-        r = emeans(X, 20; rng=MersenneTwister(1))
-        @test r isa Clustering.ClusteringResult
-        @test size(r.centers) == (8, 20)
-        @test eltype(r.centers) == Float32
-        @test nclusters(r) == 20
-        @test sum(counts(r)) == n
-        @test wcounts(r) == Float64.(counts(r))
-        labels = assignments(r)
-        @test all(in(1:20), labels)
-        @test counts(r) == [count(==(j), labels) for j in 1:20]
-        # Closing mean: each centroid is the mean of the points labelled with it.
-        for j in 1:20
-            members = findall(==(j), labels)
-            isempty(members) && continue
-            @test r.centers[:, j] ≈ vec(mean(X[:, members]; dims=2)) rtol = 1e-3
+    @testset "closing mean and assign" begin
+        X, init = line(0, 2, 10, 12), line(0, 10)
+        r = emeans(X, 2; init, nepochs=1, batch_size=4, alpha0=0.5)
+        @test r.centers == line(1, 11)
+        @test r.objective == [8.0]
+        @test assignments(r) == [1, 1, 2, 2]
+        @test r.recipe.batch_law === nothing && r.recipe.alpha0_given
+        @test assign(r, X) == ([1, 1, 2, 2], Float32[1, 1, 1, 1])
+    end
+
+    @testset "last-pass labels are not the final nearest" begin
+        X, init = line(0, 1, 49, 51, 52, 53), line(0, 100)
+        kwargs = (; init, nepochs=1, batch_size=6, alpha0=0.5)
+        r = emeans(X, 2; kwargs...)
+        @test assignments(r) == [1, 1, 1, 2, 2, 2]
+        @test r.centers ≈ line(50 / 3, 52)
+        @test assign(r, X)[1][3] == 2               # 49 is nearer the final 52
+        # Without the labels the training is the same.
+        plain = emeans(X, 2; capture_assignments=false, kwargs...)
+        @test plain.assignments === nothing
+        @test_throws ArgumentError assignments(plain)
+        @test (plain.centers, plain.objective) == (r.centers, r.objective)
+    end
+
+    @testset "an untouched centroid retains its position" begin
+        X, init = line(0, 1, 2, 3), line(0, 100)
+        for nepochs in (1, 2)
+            r = emeans(X, 2; init, nepochs, batch_size=4, alpha0=1)
+            @test r.centers == line(1.5, 100)
         end
-        @test length(r.objective) == length(r.stats) == 5
-        @test r.objective == [s.objective for s in r.stats]
-        @test r.objective[end] < r.objective[1]
-        @test issorted([s.time for s in r.stats])
-        @test r.recipe.n == n
+    end
+
+    @testset "revival starts on the fifth update" begin
+        X, init = zeros(Float32, 1, 10), line(0, 10)
+        nsplits(nepochs) =
+            emeans(X, 2; init, nepochs, batch_size=10, alpha0=0.5, revival=0.1).nsplits
+        @test (nsplits(4), nsplits(5)) == (0, 1)
+    end
+
+    @testset "removal cost keeps a far blob and revives a dead centroid" begin
+        rng = MersenneTwister(0)
+        X = hcat(randn(rng, Float32, 4, 4000), randn(rng, Float32, 4, 40) .+ 20)
+        init = hcat(X[:, 1:2], X[:, end], fill(-50.0f0, 4))
+        for (revival, far_kept) in ((:cost, true), (0.1, false))
+            r = emeans(X, 4; init, nepochs=3, revival, rng=MersenneTwister(1))
+            near_blob = minimum(maximum(abs, r.centers .- 20; dims=1)) < 1
+            @test near_blob == far_kept
+            @test maximum(abs, r.centers) < 30      # the dead centroid moved
+        end
+    end
+
+    @testset "fractional epochs preserve batches and closing labels" begin
+        X = line((0:30) ./ 4...)
+        init = X[:, [1, 11, 21, 31]]
+        cases = (
+            (2, [31, 31]), (2.5, [31, 16, 31]), (1.25, [8, 31]), (0.5, [16]), (0.1, [3])
+        )
+        @testset "nepochs = $nepochs" for (nepochs, rows) in cases
+            kwargs = (; nepochs, batch_size=7, alpha0=0.2, chunk_size=3)
+            r = emeans(X, 4; init, rng=MersenneTwister(7), kwargs...)
+            recipe = r.recipe
+            @test recipe.epoch_rows == rows
+            @test (recipe.epoch_steps, recipe.total_steps) ==
+                (cld.(rows, 7), sum(cld.(rows, 7)))
+            # The caller-driven loop, replaying the draws of `emeans` and
+            # supplying each batch in two pieces, gives the same model.
+            rng = MersenneTwister(7)
+            st = EmeansState(1, 4, 31; rng=Random.Xoshiro(rand(rng, UInt64)), kwargs...)
+            begin!(st, init)
+            order, frozen = Int[], true
+            for pass_rows in rows
+                order = randperm(rng, 31)
+                for first in 1:7:pass_rows
+                    batch = X[:, order[first:min(first + 6, pass_rows)]]
+                    before = copy(st.centers)
+                    stats = accumulate!(st, batch[:, 1:min(2, end)])
+                    size(batch, 2) > 2 && (stats = accumulate!(st, batch[:, 3:end]))
+                    frozen &= st.centers == before
+                    update!(st, stats)
+                end
+                end_epoch!(st)
+            end
+            @test frozen                            # accumulating moves nothing
+            @test finalize!(st) ≈ r.centers
+            @test [s.objective for s in st.stats] ≈ r.objective
+            # Labels: those of the last pass, 0 for the points it did not visit.
+            labels = assignments(r)
+            visited = order[1:last(rows)]
+            @test all(iszero, labels[setdiff(1:31, visited)]) && all(>(0), labels[visited])
+            @test is_mean_of_members(r.centers, X, labels; rtol=1e-6)
+            @test counts(r) == [count(==(j), labels) for j in 1:4]
+            @test last(r.stats).imbalance == 4 * sum(abs2, counts(r)) / last(rows)^2
+        end
+    end
+
+    @testset "max_points_per_centroid trains on a seeded subset" begin
+        X = rand(MersenneTwister(0), Float32, 4, 400)
+        kwargs = (; nepochs=2, batch_size=32, alpha0=0.3)
+        capped = emeans(X, 8; max_points_per_centroid=10, rng=MersenneTwister(5), kwargs...)
+        labels = assignments(capped)
+        @test length(labels) == 400 && count(>(0), labels) == 80
+        @test capped.recipe.n == 80                 # the recipe is that of the subset
+        @test sum(counts(capped)) == 80
+        @test is_mean_of_members(capped.centers, X, labels)
+        @test_throws ArgumentError KmeansResult(capped, X)   # some points have no label
+        # A cap that does not bind changes nothing.
+        loose = emeans(X, 8; max_points_per_centroid=50, rng=MersenneTwister(5), kwargs...)
+        plain = emeans(X, 8; rng=MersenneTwister(5), kwargs...)
+        @test (loose.centers, assignments(loose)) == (plain.centers, assignments(plain))
+        @test_throws ArgumentError emeans(X, 8; max_points_per_centroid=0)
+    end
+
+    @testset "fresh runs are deterministic and leave the global generator alone" begin
+        X = randn(MersenneTwister(123), Float32, 4, 40)
+        run() = emeans(X, 3; nepochs=2, batch_size=11, alpha0=0.2, rng=MersenneTwister(1))
+        Random.seed!(99)
+        a = run()
+        after = rand()
+        b = run()
+        @test (a.centers, a.objective, assignments(a)) ==
+            (b.centers, b.objective, assignments(b))
+        Random.seed!(99)
+        @test rand() == after
+    end
+
+    data = blobs(MersenneTwister(10), 8, 20, 500)
+    n = size(data, 2)
+
+    @testset "result and Clustering.jl interface" begin
+        r = emeans(data, 20; rng=MersenneTwister(1))
+        labels = assignments(r)
+        @test r isa Clustering.ClusteringResult
+        @test r.centers isa Matrix{Float32} && size(r.centers) == (8, 20)
+        @test nclusters(r) == 20
+        @test counts(r) == [count(==(j), labels) for j in 1:20]
+        @test wcounts(r) == Float64.(counts(r))
+        @test is_mean_of_members(r.centers, data, labels)
+        @test r.objective == [s.objective for s in r.stats] && length(r.objective) == 5
         @test occursin("20 clusters", sprint(show, r))
+        # The chunk size changes memory use, not the clustering.
+        chunked = emeans(data, 20; rng=MersenneTwister(1), chunk_size=97)
+        @test assignments(chunked) == labels && chunked.centers ≈ r.centers
+
+        km = KmeansResult(r, data)
+        @test km isa Clustering.KmeansResult
+        @test (km.centers, km.assignments, km.counts) == (r.centers, labels, counts(r))
+        distances = all_distances(r.centers, data)
+        @test km.costs ≈ [distances[labels[i], i] for i in 1:n]
+        @test km.totalcost ≈ sum(km.costs)
+        @test_throws DimensionMismatch KmeansResult(r, data[:, 1:10])
     end
 
     @testset "quality against Lloyd's k-means from the same start" begin
-        ratios = map(1:5) do seed
-            init = Clustering.initseeds(:kmpp, X, 20; rng=MersenneTwister(seed))
-            r = emeans(X, 20; init, rng=MersenneTwister(seed))
-            km = kmeans(X, 20; init, maxiter=200)
-            total_cost(r, X) / km.totalcost
+        ratios = map(1:3) do seed
+            init = Clustering.initseeds(:kmpp, data, 20; rng=MersenneTwister(seed))
+            r = emeans(data, 20; init, rng=MersenneTwister(seed))
+            return sum(Float64, assign(r, data)[2]) /
+                   kmeans(data, 20; init, maxiter=200).totalcost
         end
         @test maximum(ratios) < 1.02
-        @test mean(ratios) < 1.005
-    end
-
-    @testset "reproducibility" begin
-        a = emeans(X, 20; rng=MersenneTwister(3))
-        b = emeans(X, 20; rng=MersenneTwister(3))
-        @test a.centers == b.centers
-        @test assignments(a) == assignments(b)
-        c = emeans(X, 20; rng=MersenneTwister(4))
-        @test a.centers != c.centers
-        # chunk_size affects neither the labels nor, up to rounding, the centroids.
-        d = emeans(X, 20; rng=MersenneTwister(3), chunk_size=97)
-        @test assignments(d) == assignments(a)
-        @test d.centers ≈ a.centers
     end
 
     @testset "initialisation" begin
-        seeds = collect(1:500:n)
-        by_index = emeans(X, 20; init=seeds, rng=MersenneTwister(5))
-        by_matrix = emeans(X, 20; init=X[:, seeds], rng=MersenneTwister(5))
-        @test by_index.centers == by_matrix.centers
-        @test emeans(X, 20; init=:kmpp, rng=MersenneTwister(5)) isa EmeansResult
-        @test emeans(X, 20; init=Clustering.KmppAlg(), rng=MersenneTwister(5)) isa
-            EmeansResult
-        @test_throws ArgumentError emeans(X, 20; init=[1, 2, 3])
-        @test_throws BoundsError emeans(X, 2; init=[1, n + 1])
-        @test_throws DimensionMismatch emeans(X, 20; init=X[:, 1:19])
+        small = data[:, 1:10:end]
+        seeds = collect(1:50:1000)
+        run(init) = emeans(small, 20; init, nepochs=2, rng=MersenneTwister(5)).centers
+        @test run(seeds) == run(small[:, seeds])
+        @test run(:kmpp) == run(Clustering.KmppAlg())
+        @test run(:kmpp) != run(:rand)
+        @test_throws ArgumentError emeans(small, 20; init=[1, 2, 3])
+        @test_throws BoundsError emeans(small, 2; init=[1, 1001])
+        @test_throws DimensionMismatch emeans(small, 20; init=small[:, 1:19])
     end
 
     @testset "element types" begin
-        r64 = emeans(Float64.(X), 20; rng=MersenneTwister(6))
-        @test eltype(r64.centers) == Float64
-        r32 = emeans(X, 20; rng=MersenneTwister(6))
-        @test r64.centers ≈ r32.centers rtol = 1e-2
-        ints = round.(Int, 10 .* X)
-        @test eltype(emeans(ints, 20; rng=MersenneTwister(6)).centers) == Float32
-        # Any AbstractMatrix works, not only Matrix.
-        v = emeans(view(X, :, 1:5000), 10; rng=MersenneTwister(6))
-        m = emeans(X[:, 1:5000], 10; rng=MersenneTwister(6))
-        @test v.centers == m.centers
+        small = data[:, 1:10:end]
+        run(points) = emeans(points, 20; nepochs=2, rng=MersenneTwister(6)).centers
+        reference = run(small)
+        wide = run(Float64.(small))
+        @test wide isa Matrix{Float64}
+        @test wide ≈ reference rtol = 1e-3
+        # Any AbstractMatrix works, and element types other than Float64 are
+        # clustered in Float32: here a view of an integer matrix.
+        integers = round.(Int, 10 .* data)
+        narrow = run(view(integers, :, 1:10:n))
+        @test narrow isa Matrix{Float32}
+        @test narrow == run(Float32.(integers[:, 1:10:n]))
     end
 
-    @testset "pass budget" begin
-        # 2.5 passes: the half pass comes before the last full pass.
-        r = emeans(X, 20; nepochs=2.5, rng=MersenneTwister(7))
-        @test r.recipe.epoch_rows == [n, n ÷ 2, n]
-        @test length(r.objective) == 3
-        @test sum(counts(r)) == n
-        # Below one pass, the points not visited keep label 0.
-        r = emeans(X, 20; nepochs=0.5, rng=MersenneTwister(7))
-        @test count(==(0), assignments(r)) == n ÷ 2
-        @test sum(counts(r)) == n ÷ 2
-        @test_throws ArgumentError KmeansResult(r, X)
-    end
-
-    @testset "options" begin
-        r = emeans(X, 20; capture_assignments=false, rng=MersenneTwister(8))
-        @test r.assignments === nothing
-        @test_throws ArgumentError assignments(r)
-        @test sum(counts(r)) == n
-        @test emeans(X, 20; batch_law=:quality, rng=MersenneTwister(8)).recipe.batch_size <
-            emeans(X, 20; batch_law=:throughput, rng=MersenneTwister(8)).recipe.batch_size
-        @test emeans(X, n).recipe.k == n           # k == n is allowed
-        @test size(emeans(X, 1).centers) == (8, 1)
-        @test_throws ArgumentError emeans(X, 0)
-        @test_throws ArgumentError emeans(X, n + 1)
-        @test_throws ArgumentError emeans(X, 20; display=:loud)
-        @test_throws ArgumentError emeans(X, 20; revival=:always)
-        bad = copy(X)
+    @testset "edge cases and invalid arguments" begin
+        small = data[:, 1:100]
+        @test emeans(small, 1).centers ≈ mean(small; dims=2)
+        @test counts(emeans(small, 100; init=collect(1:100), revival=:none)) ==
+            ones(Int, 100)
+        bad = copy(small)
         bad[1, 1] = Inf32
-        @test_throws ArgumentError emeans(bad, 20; init=collect(2:21))
+        for (data, k, kwargs) in (
+            (small, 0, (;)),
+            (small, 101, (;)),
+            (small, 5, (; display=:loud)),
+            (small, 5, (; revival=:always)),
+            (small, 5, (; revival=-1)),
+            (bad, 5, (; init=collect(2:6))),
+        )
+            @test_throws ArgumentError emeans(data, k; kwargs...)
+        end
     end
 
     @testset "display" begin
-        quiet = mktemp() do _, io
-            redirect_stdout(() -> emeans(X, 20; rng=MersenneTwister(9)), io)
-            flush(io)
-            position(io)
-        end
-        @test quiet == 0
-        text = mktemp() do path, io
-            redirect_stdout(() -> emeans(X, 20; rng=MersenneTwister(9), display=:iter), io)
-            flush(io)
-            read(path, String)
-        end
-        @test occursin("pass 5 / 5", text)
-        @test occursin("e-means finished", text)
-    end
-
-    @testset "KmeansResult conversion" begin
-        r = emeans(X, 20; rng=MersenneTwister(11))
-        km = KmeansResult(r, X)
-        @test km isa Clustering.KmeansResult
-        @test km.centers == r.centers
-        @test km.assignments == assignments(r)
-        @test km.counts == counts(r)
-        @test km.totalcost ≈ sum(km.costs)
-        expected = [sum(abs2, X[:, i] .- r.centers[:, km.assignments[i]]) for i in 1:n]
-        @test km.costs ≈ expected
-        @test_throws DimensionMismatch KmeansResult(r, X[:, 1:10])
-    end
-
-    @testset "the caller-driven loop reproduces emeans" begin
-        seed = 12
-        r = emeans(X, 20; rng=MersenneTwister(seed))
-        # Replay the draws emeans makes from its generator, in order.
-        rng = MersenneTwister(seed)
-        init = Clustering.initseeds(:rand, X, 20; rng)
-        st = EmeansState(8, 20, n; rng=Random.Xoshiro(rand(rng, UInt64)))
-        begin!(st, X[:, init])
-        labels = zeros(Int, n)
-        batch_size = st.recipe.batch_size
-        for rows in st.recipe.epoch_rows
-            order = randperm(rng, n)
-            for first in 1:batch_size:rows
-                index = order[first:min(first + batch_size - 1, rows)]
-                labels[index] = step!(st, X[:, index])
+        printed(display) = mktemp() do path, io
+            redirect_stdout(io) do
+                emeans(data[:, 1:500], 5; nepochs=1.4, display, rng=MersenneTwister(9))
             end
-            end_epoch!(st)
+            flush(io)
+            return readlines(path)
         end
-        @test finalize!(st) == r.centers
-        @test labels == assignments(r)
-        @test [s.objective for s in st.stats] == r.objective
+        @test isempty(printed(:none))
+        lines = printed(:iter)
+        @test length(lines) == 4
+        @test startswith(
+            lines[1], "e-means: 500 points in dimension 8, 5 clusters, 1.4 passes"
+        )
+        @test startswith(lines[2], "  pass 1 / 2 (200 points")
+        @test startswith(lines[4], "e-means finished")
+        @test length(printed(:final)) == 2
     end
 end

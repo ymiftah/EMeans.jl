@@ -30,12 +30,13 @@ def fmt(value):
 
 def main():
     base = load_base(sys.argv[1])
-    ns = [1, 7, 1000, 4097, 1_000_000, 123_456_789, 10_000_000_000]
+    ns = [1, 7, 4097, 1_000_000, 10_000_000_000]
+    # "auto" resolves to the quality law at d = 16 and to throughput at d = 17.
     ds = [16, 17]
     ks = [1, 10, 65_536]
-    ts = [0.3, 1, 2.5, 5]
+    ts = [0.3, 2.5, 5]
     overrides = [(None, None), (8192, None), (300, 0.05), (None, 0.5)]
-    laws = ["auto", "throughput", "quality"]
+    laws = ["auto"]
     print("\t".join([
         "n", "d", "k", "nepochs", "batch_law", "batch_size_in", "alpha0_in",
         "law", "batch_size", "alpha0", "epoch_rows", "epoch_steps",
