@@ -4,3 +4,10 @@ Manifest.toml
 *.jl.*.cov
 *.jl.mem
 .vscode/
+/benchmark/Manifest.toml
+/benchmark-results/
+/docs/Manifest.toml
+/docs/src/generated/
+/docs/node_modules/
+/docs/package-lock.json
+/benchmark/results/*.f32
