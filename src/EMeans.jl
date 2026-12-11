@@ -32,9 +32,11 @@ export assignments, counts, nclusters, wcounts, KmeansResult
 include("recipe.jl")
 include("assign.jl")
 include("accumulate.jl")
+include("handover.jl")
 include("state.jl")
 include("update.jl")
 include("revival.jl")
+include("closing.jl")
 include("result.jl")
 include("train.jl")
 

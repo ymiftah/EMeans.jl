@@ -27,6 +27,10 @@ choosing.
   - a number `τ`: move a centroid whose mass falls below `τ` times the mean.
   - `:none`: no revival.
 - `capture_assignments=true`: keep the label of each point from the last pass.
+- `closing_handover=true`: after a cost-based revival in the last pass,
+  relabel the points it concerns, so that each centroid is the mean of the
+  points labelled with it. Needs `capture_assignments`. Without it, both
+  centroids of such a split are the mean of the points they received after it.
 - `chunk_size`: points assigned at once; affects memory and speed only.
 - `rng`: random number generator for the initialisation, the shuffling and
   the revivals.
@@ -53,6 +57,7 @@ function emeans(
     init=:rand,
     revival::Union{Symbol,Real}=:cost,
     capture_assignments::Bool=true,
+    closing_handover::Bool=true,
     chunk_size::Union{Nothing,Integer}=nothing,
     rng::AbstractRNG=Random.default_rng(),
     display::Symbol=:none,
@@ -82,21 +87,38 @@ function emeans(
     display === :none || print_header(recipe)
     assignments = capture_assignments ? zeros(Int, n) : nothing
     labels = capture_assignments ? Vector{Int}(undef, recipe.batch_size) : nothing
+    handover = capture_assignments && closing_handover && st.revival === :cost
+    second_labels = handover ? zeros(Int32, n) : nothing
+    second = handover ? Vector{Int}(undef, recipe.batch_size) : nothing
+    order = Int[]
     for (epoch, rows) in enumerate(recipe.epoch_rows)
         order = Random.randperm(rng, n)
-        capture = capture_assignments && epoch == length(recipe.epoch_rows)
+        last_pass = epoch == length(recipe.epoch_rows)
+        capture = capture_assignments && last_pass
+        handover && last_pass && (st.handover = Handover(k))
         for first in 1:(recipe.batch_size):rows
             index = view(order, first:min(first + recipe.batch_size - 1, rows))
-            accumulate_points!(st, X, index, capture ? labels : nothing)
             if capture
+                accumulate_points!(st, X, index, labels, second)
                 @inbounds for i in eachindex(index)
                     assignments[index[i]] = labels[i]
                 end
+                if handover
+                    @inbounds for i in eachindex(index)
+                        second_labels[index[i]] = second[i]
+                    end
+                    st.handover.done += length(index)
+                end
+            else
+                accumulate_points!(st, X, index, nothing)
             end
             update!(st)
         end
         stat = end_epoch!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
+    end
+    if handover
+        handover_finish!(st, X, order, last(recipe.epoch_rows), assignments, second_labels)
     end
     centers = finalize!(st)
     result = EmeansResult(
