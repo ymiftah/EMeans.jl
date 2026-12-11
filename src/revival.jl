@@ -73,7 +73,12 @@ function apply_splits!(st::EmeansState{T}, donors, targets) where {T}
         if st.removal !== nothing
             st.removal[l] /= 2
             st.removal[j] = st.removal[l]
-            if st.pass_sums !== nothing
+            handover = st.handover
+            if handover !== nothing
+                # Last pass of `emeans`: the labels are repaired at its end.
+                handover.moved_at[j] = handover.done
+                push!(handover.events, (l, handover.done, j))
+            elseif st.pass_sums !== nothing
                 # Last pass: the points both ends received before the split no
                 # longer describe them, so their closing means restart here.
                 st.pass_sums[:, l] .= 0

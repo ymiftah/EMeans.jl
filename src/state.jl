@@ -96,6 +96,8 @@ mutable struct EmeansState{T<:AbstractFloat,A<:AbstractFloat,R<:AbstractRNG}
     start_time::Float64
     const stats::Vector{EpochStats}
     const workspace::AssignWorkspace{T}
+    # Set by `emeans` for the last pass, when it repairs labels after revivals.
+    handover::Union{Nothing,Handover}
 end
 
 function EmeansState(
@@ -149,6 +151,7 @@ function EmeansState(
         0.0,
         EpochStats[],
         AssignWorkspace{T}(d, k, chunk_size),
+        nothing,
     )
 end
 
@@ -253,10 +256,15 @@ end
 
 """
 Accumulate the columns `index` of `X`. With `labels_out`, write the label of
-`X[:, index[i]]` to `labels_out[i]`.
+`X[:, index[i]]` to `labels_out[i]`; with `second_out`, its second-nearest
+centroid (cost-based revival only).
 """
 function accumulate_points!(
-    st::EmeansState, X::AbstractMatrix, index, labels_out::Union{Nothing,AbstractVector}
+    st::EmeansState,
+    X::AbstractMatrix,
+    index,
+    labels_out::Union{Nothing,AbstractVector},
+    second_out::Union{Nothing,AbstractVector}=nothing,
 )
     st.epoch <= length(st.recipe.epoch_rows) ||
         throw(ArgumentError("all passes are complete; call finalize!"))
@@ -285,6 +293,7 @@ function accumulate_points!(
         labels = view(ws.labels, 1:len)
         st.batch_objective += sum(Float64, view(ws.distances, 1:len))
         labels_out === nothing || copyto!(labels_out, first, ws.labels, 1, len)
+        second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
         accumulate_block!(
             st.batch_sums,
             st.batch_counts,

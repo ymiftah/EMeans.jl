@@ -9,7 +9,8 @@ The output of [`emeans`](@ref).
 - `centers`: the `d×k` centroids.
 - `assignments`: the label of each point from the last pass, or `nothing` when
   they were not captured. Label 0 marks a point the last pass did not visit.
-- `counts`: the number of points behind each centroid's closing mean.
+- `counts`: the number of points behind each centroid's closing mean; with
+  the closing handover (the default), the number of points labelled with it.
 - `objective`: the sum of squared distances of each pass, measured while the
   centroids move. It is not the error of the final centroids.
 - `stats`: one [`EpochStats`](@ref) per pass.
@@ -20,9 +21,11 @@ The labels are those of the last pass, taken while the centroids still moved,
 so a point is not always labelled with its nearest final centroid;
 [`assign`](@ref) gives those labels.
 
-Each centroid is the exact mean of the points labelled with it, except around
-a cost-based revival during the last pass: both centroids of such a split are
-the mean of the points they received after it, and `counts` counts only those.
+Each centroid that has points is the exact mean of the points labelled with
+it. The exception is training with `closing_handover=false` or
+`capture_assignments=false`: around a cost-based revival of the last pass,
+both centroids of the split are then the mean of the points they received
+after it, and `counts` counts only those.
 
 `Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
 type.
