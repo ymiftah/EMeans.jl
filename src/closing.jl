@@ -132,9 +132,8 @@ function rebuild_closing_sums!(
     counts = st.pass_counts
     ws = st.workspace
     flagged = findall(rebuild)
-    st.pass_sums[:, flagged] = KA.zeros(
-        st.backend, T, size(st.pass_sums, 1), length(flagged)
-    )
+    pass_sums = something(st.pass_sums)
+    pass_sums[:, flagged] = KA.zeros(st.backend, T, size(pass_sums, 1), length(flagged))
     counts[flagged] .= 0
     members = [order[p] for p in 1:rows if rebuild[labels[order[p]]]]
     ignored = KA.zeros(st.backend, T, length(counts))
@@ -149,7 +148,7 @@ function rebuild_closing_sums!(
         end
         set_labels!(ws, part_labels, len)
         accumulate_loaded!(
-            ws, len, st.pass_sums, ignored, nothing, st.centers, nothing, nothing
+            ws, len, pass_sums, ignored, nothing, st.centers, nothing, nothing
         )
     end
     return nothing

@@ -23,10 +23,11 @@ The centroids used for assignment: the positions themselves, or in spherical
 mode their unit directions, cached until the model next changes.
 """
 function readout(st::EmeansState)
-    st.spherical || return st.centers
+    unit = st.unit_centers
+    unit === nothing && return st.centers
     if !st.unit_valid
-        normalize_columns!(st.unit_centers, st.centers)
+        normalize_columns!(unit, st.centers)
         st.unit_valid = true
     end
-    return st.unit_centers
+    return unit
 end

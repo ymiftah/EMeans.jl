@@ -1,5 +1,10 @@
 # EMeans.jl
 
+[![CI](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml?query=branch%3Amain)
+[![Aqua](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml?query=branch%3Amain)
+[![JET](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml?query=branch%3Amain)
+[![Code Style: Blue](https://img.shields.io/badge/code%20style-blue-4495d1.svg)](https://github.com/JuliaDiff/BlueStyle)
+
 A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means)
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.

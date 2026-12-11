@@ -107,8 +107,27 @@ function emeans(
         kernels,
         spherical,
     )
+    return train!(
+        st, X, initial, subset, rng, capture_assignments, closing_handover, display
+    )
+end
+
+# The training loop, behind a function barrier: it is compiled for the concrete
+# type of the state, which `emeans` cannot infer from its keywords.
+function train!(
+    st::EmeansState,
+    X::AbstractMatrix{<:Real},
+    initial,
+    subset::Union{Nothing,Vector{Int}},
+    rng::AbstractRNG,
+    capture_assignments::Bool,
+    closing_handover::Bool,
+    display::Symbol,
+)
+    n = size(X, 2)
     begin!(st, initial)
     recipe = st.recipe
+    k, trained, spherical = recipe.k, recipe.n, st.spherical
     display === :none || print_header(recipe)
     assignments = capture_assignments ? zeros(Int, n) : nothing
     labels = capture_assignments ? Vector{Int}(undef, recipe.batch_size) : nothing
@@ -124,16 +143,13 @@ function emeans(
         handover && last_pass && (st.handover = Handover(k))
         for first in 1:(recipe.batch_size):rows
             index = view(order, first:min(first + recipe.batch_size - 1, rows))
-            if capture
+            if capture && assignments !== nothing && labels !== nothing
                 accumulate_points!(st, X, index, labels, second)
-                @inbounds for i in eachindex(index)
-                    assignments[index[i]] = labels[i]
-                end
-                if handover
-                    @inbounds for i in eachindex(index)
-                        second_labels[index[i]] = second[i]
-                    end
-                    st.handover.done += length(index)
+                scatter_labels!(assignments, index, labels)
+                record = st.handover
+                if record !== nothing && second_labels !== nothing && second !== nothing
+                    scatter_labels!(second_labels, index, second)
+                    record.done += length(index)
                 end
             else
                 accumulate_points!(st, X, index, nothing)
@@ -143,7 +159,7 @@ function emeans(
         stat = end_epoch!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
     end
-    if handover
+    if assignments !== nothing && second_labels !== nothing
         handover_finish!(st, X, order, last(recipe.epoch_rows), assignments, second_labels)
     end
     centers = finalize!(st)
@@ -159,6 +175,18 @@ function emeans(
     )
     display === :none || print_summary(result)
     return result
+end
+
+"""
+    scatter_labels!(dest, index, labels)
+
+Write the labels of one batch to the positions `index` of `dest`.
+"""
+function scatter_labels!(dest::AbstractVector, index, labels::AbstractVector)
+    @inbounds for i in eachindex(index)
+        dest[index[i]] = labels[i]
+    end
+    return dest
 end
 
 """

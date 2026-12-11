@@ -1,4 +1,3 @@
-using Aqua
 using EMeans
 using LinearAlgebra: norm
 using Random
@@ -42,16 +41,23 @@ end
 "Standard deviation of cluster sizes over their mean."
 size_spread(sizes) = std(sizes) / mean(sizes)
 
+# EMEANS_TEST_GROUP selects what runs: "all" (the default), "core" (the test
+# cases alone), "aqua" or "jet" (one of the static checks alone).
+const GROUP = lowercase(get(ENV, "EMEANS_TEST_GROUP", "all"))
+GROUP in ("all", "core", "aqua", "jet") ||
+    error("EMEANS_TEST_GROUP must be all, core, aqua or jet, got $GROUP")
+
 @testset "EMeans.jl" begin
-    @testset "Aqua" begin
-        Aqua.test_all(EMeans)
+    GROUP in ("all", "aqua") && include("test_aqua.jl")
+    GROUP in ("all", "jet") && include("test_jet.jl")
+    if GROUP in ("all", "core")
+        include("test_recipe.jl")
+        include("test_assign.jl")
+        include("test_emeans.jl")
+        include("test_state.jl")
+        include("test_closing.jl")
+        include("test_spherical.jl")
+        include("test_balanced.jl")
+        include("test_backends.jl")
     end
-    include("test_recipe.jl")
-    include("test_assign.jl")
-    include("test_emeans.jl")
-    include("test_state.jl")
-    include("test_closing.jl")
-    include("test_spherical.jl")
-    include("test_balanced.jl")
-    include("test_backends.jl")
 end
