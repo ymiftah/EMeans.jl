@@ -200,8 +200,27 @@ function emeans_balanced(
         kernels,
         kwargs...,
     )
+    return train!(
+        st, X, initial, subset, rng, capture_assignments, chunk_size, kernels, display
+    )
+end
+
+# The training loop, behind a function barrier (see `train!` for `EmeansState`).
+function train!(
+    st::BalancedEmeansState,
+    X::AbstractMatrix{<:Real},
+    initial,
+    subset::Union{Nothing,Vector{Int}},
+    rng::AbstractRNG,
+    capture_assignments::Bool,
+    chunk_size::Union{Nothing,Integer},
+    kernels::Bool,
+    display::Symbol,
+)
+    n = size(X, 2)
     begin!(st, initial)
     recipe = st.recipe
+    trained = recipe.n
     display === :none || print_header(recipe)
     assignments = capture_assignments ? zeros(Int, n) : nothing
     batch, rows = recipe.batch_size, recipe.pass_rows
@@ -213,18 +232,14 @@ function emeans_balanced(
         for first in 1:batch:rows
             index = view(order, first:(first + batch - 1))
             codes = train_batch!(st, X, index)
-            if capture
-                @inbounds for i in eachindex(index)
-                    assignments[index[i]] = codes[i]
-                end
-            end
+            capture && assignments !== nothing && scatter_labels!(assignments, index, codes)
         end
         stat = end_epoch!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
     end
     centers = finalize!(st)
     counts = copy(st.pass_counts)
-    if capture_assignments && rows < trained
+    if assignments !== nothing && rows < trained
         # The points the last pass skipped are routed with the final bias.
         tail = order[(rows + 1):end]
         labels, _ = assign_biased(centers, st.bias, X[:, tail]; chunk_size, kernels)

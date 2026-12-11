@@ -76,6 +76,9 @@ mutable struct EmeansState{
     MA<:AbstractMatrix{A},
     VA<:AbstractVector{A},
     W<:AbstractWorkspace{T},
+    AX<:Union{Nothing,M},
+    RM<:Union{Nothing,V},
+    UC<:Union{Nothing,M},
 }
     const recipe::Recipe
     const revival::Symbol                # :cost, :mass or :none
@@ -86,13 +89,14 @@ mutable struct EmeansState{
     const centers::M
     const usage::V
     # Long-axis statistics: the accumulator U is axis_scale * axis_stats.
-    const axis_stats::Union{Nothing,M}
-    const cluster_axes::Union{Nothing,M}
-    const batch_axis::Union{Nothing,M}
+    # Present (type `M`) unless revival is off, then all three are `nothing`.
+    const axis_stats::AX
+    const cluster_axes::AX
+    const batch_axis::AX
     axis_scale::Float64
     # Removal costs R (cost-based revival only) and their batch sums.
-    const removal::Union{Nothing,V}
-    const batch_removal::Union{Nothing,V}
+    const removal::RM
+    const batch_removal::RM
     # Statistics of the batch being accumulated (Float64 for very large batches).
     const batch_sums::MA
     const batch_counts::VA
@@ -117,7 +121,7 @@ mutable struct EmeansState{
     handover::Union{Nothing,Handover}
     # Spherical mode: unit directions of the centroids, refreshed on demand.
     const spherical::Bool
-    const unit_centers::Union{Nothing,M}
+    const unit_centers::UC
     unit_valid::Bool
 end
 
@@ -153,6 +157,8 @@ function EmeansState(
         T, backend, kernels, d, k, chunk_size; max_points=recipe.batch_size
     )
     cluster_axes = track ? to_backend(backend, random_unit_columns(rng, T, d, k)) : nothing
+    removal = cost ? zeros_like(T, k) : nothing
+    unit_centers = spherical ? zeros_like(T, d, k) : nothing
     return EmeansState{
         T,
         A,
@@ -163,6 +169,9 @@ function EmeansState(
         typeof(batch_sums),
         typeof(batch_counts),
         typeof(workspace),
+        typeof(cluster_axes),
+        typeof(removal),
+        typeof(unit_centers),
     }(
         recipe,
         mode,
@@ -175,7 +184,7 @@ function EmeansState(
         cluster_axes,
         track ? zeros_like(T, d, k) : nothing,
         1.0,
-        cost ? zeros_like(T, k) : nothing,
+        removal,
         cost ? zeros_like(T, k) : nothing,
         batch_sums,
         batch_counts,
@@ -196,7 +205,7 @@ function EmeansState(
         workspace,
         nothing,
         spherical,
-        spherical ? zeros_like(T, d, k) : nothing,
+        unit_centers,
         false,
     )
 end
@@ -449,7 +458,8 @@ function finalize!(st::EmeansState{T}) where {T}
     st.epoch > length(st.recipe.epoch_rows) ||
         throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
     counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
-    st.centers .= ifelse.(counts .> 0, st.pass_sums ./ max.(counts, one(T)), st.centers)
+    sums = something(st.pass_sums)
+    st.centers .= ifelse.(counts .> 0, sums ./ max.(counts, one(T)), st.centers)
     st.spherical && normalize_columns!(st.centers, st.centers)
     st.phase = :done
     return st.centers

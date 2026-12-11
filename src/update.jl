@@ -18,13 +18,15 @@ function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
     decay = 1.0 - alpha
     st.objective += st.batch_objective
     st.axis_stats === nothing || update_axes!(st, alpha, decay)
-    if st.removal !== nothing
+    removal, batch_removal = st.removal, st.batch_removal
+    if removal !== nothing && batch_removal !== nothing
         # R_j ← γ R_j + alpha Σ (d2 − d1), for every cluster.
-        st.removal .= T(decay) .* st.removal .+ T(alpha) .* st.batch_removal
-        fill!(st.batch_removal, 0)
+        removal .= T(decay) .* removal .+ T(alpha) .* batch_removal
+        fill!(batch_removal, 0)
     end
     st.pass_counts .+= host_array(st.batch_counts)
-    st.pass_sums === nothing || (st.pass_sums .+= st.batch_sums)
+    pass_sums = st.pass_sums
+    pass_sums === nothing || (pass_sums .+= st.batch_sums)
     ema_update!(st.workspace, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)
     return nothing
 end

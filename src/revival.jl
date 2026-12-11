@@ -45,8 +45,9 @@ function apply_splits!(
     mass = Float64.(host_array(st.usage[donors]))
     donor_columns = Matrix{T}(undef, size(center))
     child_columns = Matrix{T}(undef, size(center))
-    stat = stats === nothing ? nothing : Float64.(host_array(stats[:, donors]))
-    axis = stats === nothing ? nothing : Float64.(host_array(cluster_axes[:, donors]))
+    tracked = stats !== nothing && cluster_axes !== nothing
+    stat = tracked ? Float64.(host_array(stats[:, donors])) : nothing
+    axis = tracked ? Float64.(host_array(cluster_axes[:, donors])) : nothing
     for s in eachindex(donors)
         spread = 0.0
         if stat !== nothing
@@ -74,16 +75,17 @@ function apply_splits!(
     half = to_backend(backend, T.(mass ./ 2))
     st.usage[donors] = half
     st.usage[targets] = half
-    if stats !== nothing
+    if stats !== nothing && cluster_axes !== nothing
         halved = stats[:, donors] ./ T(2)
         stats[:, donors] = halved
         stats[:, targets] = halved
         cluster_axes[:, targets] = cluster_axes[:, donors]
     end
-    if st.removal !== nothing
-        halved = st.removal[donors] ./ T(2)
-        st.removal[donors] = halved
-        st.removal[targets] = halved
+    removal, pass_sums = st.removal, st.pass_sums
+    if removal !== nothing
+        halved = removal[donors] ./ T(2)
+        removal[donors] = halved
+        removal[targets] = halved
         handover = st.handover
         if handover !== nothing
             # Last pass of `emeans`: the labels are repaired at its end.
@@ -91,11 +93,11 @@ function apply_splits!(
                 handover.moved_at[j] = handover.done
                 push!(handover.events, (l, handover.done, j))
             end
-        elseif st.pass_sums !== nothing
+        elseif pass_sums !== nothing
             # Last pass: the points both ends received before the split no
             # longer describe them, so their closing means restart here.
             both = vcat(donors, targets)
-            st.pass_sums[:, both] = KA.zeros(backend, T, size(center, 1), length(both))
+            pass_sums[:, both] = KA.zeros(backend, T, size(center, 1), length(both))
             st.pass_counts[both] .= 0
         end
     end
@@ -140,19 +142,16 @@ function choose_cost_splits(
     return donors[1:npairs], candidates[1:npairs]
 end
 
-"`‖U_j‖` of every cluster, on the host."
-function axis_norms(st::EmeansState)
-    return st.axis_scale .* sqrt.(column_norms64(st.axis_stats))
-end
-
 column_norms64(A::Matrix) = [sum(x -> abs2(Float64(x)), col) for col in eachcol(A)]
 column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims=1))))
 
 "Revive the unused clusters of `st`; returns the number of splits."
 function revive_unused!(st::EmeansState)
     usage = host_array(st.usage)
-    donors, targets = if st.revival === :cost
-        choose_cost_splits(Float64.(host_array(st.removal)), usage, axis_norms(st))
+    removal, stats = st.removal, st.axis_stats
+    donors, targets = if removal !== nothing && stats !== nothing
+        norms = st.axis_scale .* sqrt.(column_norms64(stats))
+        choose_cost_splits(Float64.(host_array(removal)), usage, norms)
     else
         choose_mass_splits(usage, st.unused_threshold, st.rng)
     end

@@ -452,13 +452,14 @@ function bias_step!(
 )
     recipe = st.recipe
     previous = st.distance_scale
-    st.distance_scale = if previous === nothing
+    distance_scale = if previous === nothing
         batch_mean
     else
         previous * (1 - DISTANCE_SCALE_RATE) + batch_mean * DISTANCE_SCALE_RATE
     end
+    st.distance_scale = distance_scale
     u = training ? recipe.u : recipe.polish_u
-    eta = u * st.distance_scale * scale
+    eta = u * distance_scale * scale
     band_step!(
         st.lam, st.mu, st.bias, counts, eta, recipe.lower_factor, recipe.upper_factor
     )
