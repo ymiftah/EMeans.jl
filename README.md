@@ -4,12 +4,12 @@ A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/co
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-**Status: early development.** Milestones M1–M4 of
+**Status: early development.** Milestones M1–M5 of
 [`docs/PLAN.md`](docs/PLAN.md) are done: training, assignment, cost-based and
-mass-based cluster revival, the caller-driven batch loop, and a
-KernelAbstractions.jl path for GPU arrays. The GPU path is tested on the CPU
-and with JLArrays only; it has not been run on a real GPU yet. Spherical and
-balanced modes are not implemented yet.
+mass-based cluster revival, spherical mode, the caller-driven batch loop, and
+a KernelAbstractions.jl path for GPU arrays. The GPU path is tested on the CPU
+and with JLArrays only; it has not been run on a real GPU yet. Balanced
+e-means is not implemented yet.
 
 ```julia
 using EMeans

@@ -89,6 +89,7 @@ end
     @Const(cnorm),
     @Const(rows),
     second::Bool,
+    raw::Bool,
 )
     i = @index(Global, Linear)
     @inbounds begin
@@ -105,19 +106,21 @@ end
             end
         end
         xnorm = zero(T)
-        for l in axes(rows, 1)
-            xnorm += abs2(rows[l, i])
+        if !raw
+            for l in axes(rows, 1)
+                xnorm += abs2(rows[l, i])
+            end
         end
         dist = score + xnorm
         if label != 0 && isfinite(dist)
-            distances[i] = max(dist, zero(T))
+            distances[i] = raw ? dist : max(dist, zero(T))
             labels[i] = label
         else
             distances[i] = T(Inf)
             labels[i] = 0             # reported by the caller
         end
         if second
-            second_distances[i] = max(score2 + xnorm, zero(T))
+            second_distances[i] = raw ? score2 : max(score2 + xnorm, zero(T))
             second_labels[i] = label2
         end
     end
@@ -129,6 +132,7 @@ function assign_block!(
     centers::AbstractMatrix{T},
     cnorm::AbstractVector{T};
     second::Bool=false,
+    raw::Bool=false,
 ) where {T}
     # The whole buffer is multiplied; columns past `m` hold stale points and
     # are ignored.
@@ -141,7 +145,8 @@ function assign_block!(
         ws.gram,
         cnorm,
         ws.rows,
-        second;
+        second,
+        raw;
         ndrange=m,
     )
     KA.synchronize(ws.backend)

@@ -57,6 +57,7 @@ the last call to `update!`. The caller loads and shuffles the points.
 - `revival`: `:cost` (default), `:none`, or a mass threshold; see
   [`emeans`](@ref).
 - `chunk_size`: points assigned at once; affects memory and speed only.
+- `spherical`: cluster by direction; see [`emeans`](@ref).
 - `eltype`: float type of the model, `Float32` (default) or `Float64`.
 - `backend`: the KernelAbstractions.jl backend holding the model, by default
   the CPU. Batches must live on the same backend; use
@@ -114,6 +115,10 @@ mutable struct EmeansState{
     const workspace::W
     # Set by `emeans` for the last pass, when it repairs labels after revivals.
     handover::Union{Nothing,Handover}
+    # Spherical mode: unit directions of the centroids, refreshed on demand.
+    const spherical::Bool
+    const unit_centers::Union{Nothing,M}
+    unit_valid::Bool
 end
 
 function EmeansState(
@@ -130,6 +135,7 @@ function EmeansState(
     rng::AbstractRNG=Random.default_rng(),
     backend=KA.CPU(),
     kernels::Bool=false,
+    spherical::Bool=false,
 )
     T = eltype
     T in (Float32, Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
@@ -189,6 +195,9 @@ function EmeansState(
         EpochStats[],
         workspace,
         nothing,
+        spherical,
+        spherical ? zeros_like(T, d, k) : nothing,
+        false,
     )
 end
 
@@ -268,6 +277,7 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
         ),
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
+    st.spherical && normalize_columns!(st.centers, st.centers)
     st.phase = :running
     start_epoch!(st)
     st.start_time = time()
@@ -325,16 +335,19 @@ function accumulate_points!(
         fill!(st.batch_sums, 0)
         fill!(st.batch_counts, 0)
         st.batch_objective = 0.0
-        column_norms!(st.center_norms, st.centers)
+        # Spherical scores are −2⟨x, c⟩: no centroid norm.
+        st.spherical || column_norms!(st.center_norms, st.centers)
     end
+    centers = readout(st)
     ws = st.workspace
     chunk = chunk_length(ws)
     cost = st.revival === :cost
     for first in 1:chunk:m
         len = min(chunk, m - first + 1)
         load_points!(ws, X, index, first, len)
-        assign_block!(ws, len, st.centers, st.center_norms; second=cost)
-        st.batch_objective += block_objective(ws, len)
+        assign_block!(ws, len, centers, st.center_norms; second=cost, raw=st.spherical)
+        # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
+        st.batch_objective += block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
         labels_out === nothing || copyto!(labels_out, first, ws.labels, 1, len)
         second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
         accumulate_loaded!(
@@ -374,6 +387,7 @@ function update!(st::EmeansState)
     if st.revival !== :none && (st.step + 1) % CHECK_UNUSED_EVERY == 0
         revive_unused!(st)
     end
+    st.unit_valid = false
     st.step += 1
     st.epoch_points += expected
     st.pending = 0
@@ -427,7 +441,7 @@ end
 
 Finish the run and return the `d×k` centroids. Each centroid that received
 points in the last pass becomes their exact mean; the others keep their
-running position.
+running position. In spherical mode the result is rescaled to unit norm.
 """
 function finalize!(st::EmeansState{T}) where {T}
     st.phase === :done && return st.centers
@@ -436,6 +450,7 @@ function finalize!(st::EmeansState{T}) where {T}
         throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
     counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
     st.centers .= ifelse.(counts .> 0, st.pass_sums ./ max.(counts, one(T)), st.centers)
+    st.spherical && normalize_columns!(st.centers, st.centers)
     st.phase = :done
     return st.centers
 end

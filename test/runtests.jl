@@ -9,4 +9,5 @@ using Test
     include("test_closing.jl")
     include("test_emeans.jl")
     include("test_backends.jl")
+    include("test_spherical.jl")
 end
