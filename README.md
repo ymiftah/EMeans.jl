@@ -4,8 +4,20 @@ A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/co
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-**Status: early development.** Only the training recipe (M0) is implemented. See
-[`docs/PLAN.md`](docs/PLAN.md) for the implementation plan.
+**Status: early development.** The CPU core works (milestone M1 of
+[`docs/PLAN.md`](docs/PLAN.md)): training, assignment, mass-based cluster
+revival and the caller-driven batch loop. Cost-based revival (the reference's
+default), GPU support, spherical and balanced modes are not implemented yet.
+
+```julia
+using EMeans
+
+X = rand(Float32, 64, 200_000)        # one point per column
+r = emeans(X, 500)                    # 5 passes by default
+r.centers                             # 64×500
+assignments(r)                        # label of each point, from the last pass
+labels, distances = assign(r, X)      # nearest final centroid
+```
 
 Goals:
 

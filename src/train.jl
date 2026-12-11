@@ -1,0 +1,158 @@
+# One-call training on data held in memory.
+
+"""
+    emeans(X, k; kwargs...) -> EmeansResult
+
+Cluster the columns of the `d×n` matrix `X` into `k` clusters with e-means.
+
+e-means is a mini-batch replacement for Lloyd's k-means: each centroid is the
+ratio of two exponential moving averages, of the sum and of the count of the
+points it receives. The batch size and the step size are set from the problem
+size; only the number of passes over the data, `nepochs`, usually needs
+choosing.
+
+# Keywords
+- `nepochs=5`: passes over the data; may be fractional.
+- `batch_law=:auto`: `:throughput`, `:quality` (a batch about 8 times
+  smaller: lower error, more updates), or `:auto`, which picks `:quality` for
+  `d ≤ $AUTO_QUALITY_MAX_D`.
+- `batch_size`, `alpha0`: override the batch size and the initial step size.
+- `init=:rand`: initial centroids. A seeding algorithm name or object of
+  Clustering.jl (`:rand`, `:kmpp`, ...), a vector of `k` column indices, or a
+  `d×k` matrix.
+- `revival=$UNUSED_THRESHOLD`: a cluster whose mass falls below this fraction
+  of the mean is revived by splitting a busy cluster. `:none` disables it.
+- `capture_assignments=true`: keep the label of each point from the last pass.
+- `chunk_size`: points assigned at once; affects memory and speed only.
+- `rng`: random number generator for the initialisation, the shuffling and
+  the revivals.
+- `display=:none`: `:final` prints a summary, `:iter` one line per pass.
+
+The model is `Float64` for `Float64` data and `Float32` otherwise.
+
+# Examples
+```julia
+X = rand(Float32, 64, 200_000)
+r = emeans(X, 500)
+r.centers                     # 64×500
+assignments(r)                # label of each point, from the last pass
+labels, distances = assign(r, rand(Float32, 64, 1000))
+```
+"""
+function emeans(
+    X::AbstractMatrix{<:Real},
+    k::Integer;
+    nepochs::Real=5,
+    batch_law::Symbol=:auto,
+    batch_size::Union{Nothing,Integer}=nothing,
+    alpha0::Union{Nothing,Real}=nothing,
+    init=:rand,
+    revival::Union{Symbol,Real}=UNUSED_THRESHOLD,
+    capture_assignments::Bool=true,
+    chunk_size::Union{Nothing,Integer}=nothing,
+    rng::AbstractRNG=Random.default_rng(),
+    display::Symbol=:none,
+)
+    d, n = size(X)
+    1 <= k <= n ||
+        throw(ArgumentError("k must be between 1 and the number of points $n, got $k"))
+    display in (:none, :final, :iter) ||
+        throw(ArgumentError("display must be :none, :final or :iter, got :$display"))
+    T = state_eltype(eltype(X))
+    initial = initial_centers(init, X, k, rng)
+    st = EmeansState(
+        d,
+        k,
+        n;
+        nepochs,
+        batch_law,
+        batch_size,
+        alpha0,
+        revival,
+        chunk_size,
+        eltype=T,
+        rng=Random.Xoshiro(rand(rng, UInt64)),
+    )
+    begin!(st, initial)
+    recipe = st.recipe
+    display === :none || print_header(recipe)
+    assignments = capture_assignments ? zeros(Int, n) : nothing
+    labels = capture_assignments ? Vector{Int}(undef, recipe.batch_size) : nothing
+    for (epoch, rows) in enumerate(recipe.epoch_rows)
+        order = Random.randperm(rng, n)
+        capture = capture_assignments && epoch == length(recipe.epoch_rows)
+        for first in 1:(recipe.batch_size):rows
+            index = view(order, first:min(first + recipe.batch_size - 1, rows))
+            accumulate_points!(st, X, index, capture ? labels : nothing)
+            if capture
+                @inbounds for i in eachindex(index)
+                    assignments[index[i]] = labels[i]
+                end
+            end
+            update!(st)
+        end
+        stat = end_epoch!(st)
+        display === :iter && print_epoch(recipe, epoch, stat)
+    end
+    centers = finalize!(st)
+    result = EmeansResult(
+        centers,
+        assignments,
+        round.(Int, st.pass_counts),
+        [s.objective for s in st.stats],
+        st.stats,
+        recipe,
+        st.nsplits,
+    )
+    display === :none || print_summary(result)
+    return result
+end
+
+function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
+    size(init) == (size(X, 1), k) || throw(
+        DimensionMismatch(
+            "initial centroids have size $(size(init)), expected $((size(X, 1), k))"
+        ),
+    )
+    return init
+end
+
+function initial_centers(init::AbstractVector{<:Integer}, X, k, rng)
+    length(init) == k ||
+        throw(ArgumentError("init holds $(length(init)) indices, expected $k"))
+    checkbounds(X, :, init)
+    return X[:, init]
+end
+
+function initial_centers(init::Union{Symbol,SeedingAlgorithm}, X, k, rng)
+    return X[:, initseeds(init, X, k; rng)]
+end
+
+function print_header(recipe::Recipe)
+    law = recipe.batch_law === nothing ? "batch given" : "$(recipe.batch_law) batch law"
+    println(
+        "e-means: $(recipe.n) points in dimension $(recipe.d), $(recipe.k) clusters, ",
+        "$(recipe.nepochs) passes (batch $(recipe.batch_size), ",
+        "alpha0 $(round(recipe.alpha0; sigdigits=3)), $law)",
+    )
+    return nothing
+end
+
+function print_epoch(recipe::Recipe, epoch::Integer, stat::EpochStats)
+    println(
+        "  pass $epoch / $(length(recipe.epoch_rows)) ",
+        "($(recipe.epoch_rows[epoch]) points, $(round(stat.time; digits=2)) s): ",
+        "objective=$(stat.objective), imbalance=$(round(stat.imbalance; digits=3)), ",
+        "splits=$(stat.nsplits)",
+    )
+    return nothing
+end
+
+function print_summary(result::EmeansResult)
+    stat = last(result.stats)
+    println(
+        "e-means finished in $(round(stat.time; digits=2)) s: last-pass objective ",
+        "$(stat.objective), $(result.nsplits) revivals",
+    )
+    return nothing
+end

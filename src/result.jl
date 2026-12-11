@@ -1,0 +1,97 @@
+# Result type and its Clustering.jl interface.
+
+"""
+    EmeansResult <: Clustering.ClusteringResult
+
+The output of [`emeans`](@ref).
+
+# Fields
+- `centers`: the `d×k` centroids.
+- `assignments`: the label of each point from the last pass, or `nothing` when
+  they were not captured. Label 0 marks a point the last pass did not visit.
+- `counts`: the size of each cluster in the last pass.
+- `objective`: the sum of squared distances of each pass, measured while the
+  centroids move. It is not the error of the final centroids.
+- `stats`: one [`EpochStats`](@ref) per pass.
+- `recipe`: the [`Recipe`](@ref) that was run.
+- `nsplits`: number of cluster revivals.
+
+The labels are those of the last pass, taken while the centroids still moved.
+Each centroid is the exact mean of the points labelled with it, but a point
+is not always labelled with its nearest final centroid; [`assign`](@ref)
+gives those labels.
+
+`Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
+type.
+"""
+struct EmeansResult{
+    C<:AbstractMatrix{<:AbstractFloat},A<:Union{Nothing,AbstractVector{Int}}
+} <: ClusteringResult
+    centers::C
+    assignments::A
+    counts::Vector{Int}
+    objective::Vector{Float64}
+    stats::Vector{EpochStats}
+    recipe::Recipe
+    nsplits::Int
+end
+
+Clustering.wcounts(r::EmeansResult) = Float64.(r.counts)
+
+function Clustering.assignments(r::EmeansResult)
+    r.assignments === nothing &&
+        throw(ArgumentError("assignments were not captured (capture_assignments=false)"))
+    return r.assignments
+end
+
+function Base.show(io::IO, r::EmeansResult)
+    d, k = size(r.centers)
+    return print(
+        io,
+        "EmeansResult($k clusters in dimension $d, $(r.recipe.n) points, ",
+        "$(length(r.objective)) passes, last objective $(last(r.objective)))",
+    )
+end
+
+"""
+    assign(r::EmeansResult, X; chunk_size=nothing) -> (labels, distances)
+
+Assign each column of `X` to its nearest centroid of `r`.
+"""
+function assign(r::EmeansResult, X::AbstractMatrix{<:Real}; kwargs...)
+    return assign(r.centers, X; kwargs...)
+end
+
+"""
+    KmeansResult(r::EmeansResult, X)
+
+Convert to Clustering.jl's `KmeansResult`, for code that dispatches on it. `X`
+is the training data; the costs are the squared distances of its points to
+the centroids they are labelled with. Every point must have a label.
+"""
+function Clustering.KmeansResult(r::EmeansResult, X::AbstractMatrix{<:Real})
+    labels = assignments(r)
+    size(X) == (size(r.centers, 1), length(labels)) ||
+        throw(DimensionMismatch("X is not the data this result was trained on"))
+    all(>(0), labels) ||
+        throw(ArgumentError("some points have no label: the last pass did not visit them"))
+    centers = Matrix(r.centers)
+    D = eltype(centers)
+    costs = map(eachindex(labels)) do i
+        cost = zero(D)
+        @inbounds for l in axes(centers, 1)
+            cost += abs2(D(X[l, i]) - centers[l, labels[i]])
+        end
+        return cost
+    end
+    return KmeansResult(
+        centers,
+        Vector{Int}(labels),
+        costs,
+        copy(r.counts),
+        wcounts(r),
+        sum(costs),
+        r.recipe.total_steps,
+        true,
+    )
+end
