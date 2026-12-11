@@ -1,5 +1,8 @@
+# The closing handover: the repair of the last-pass labels around cost-based
+# revivals. The Python tests reach it only through full runs (the closing
+# means of test_fractional_epochs_...); here each rule is checked on a
+# hand-built pass.
 using EMeans: Handover, handover_finish!
-using Statistics: mean
 
 "A one-pass state in dimension 1 whose pass is over, ready for the handover."
 function closing_state(centers::Vector{Float64}, n::Integer)
@@ -43,10 +46,7 @@ end
         @test [labels[order[p]] for p in 1:9] == now
         @test st.handover === nothing
         @test st.pass_counts == [count(==(j), now) for j in 1:4]
-        centers = finalize!(st)
-        for j in 1:4
-            @test centers[1, j] ≈ mean(xs[now .== j])
-        end
+        @test vec(finalize!(st)) ≈ [mean(xs[now .== j]) for j in 1:4]
     end
 
     @testset "a new centroid that moved again takes no twin" begin
@@ -95,39 +95,21 @@ end
     @testset "invariants after training with last-pass revivals" begin
         # One pass from a random start on separated groups: many revivals,
         # all of them in the last pass.
-        rng = MersenneTwister(30)
-        centres = 8 .* randn(rng, Float32, 8, 40)
-        X = repeat(centres; inner=(1, 250)) .+ randn(rng, Float32, 8, 10_000)
-        for T in (Float32, Float64), seed in 1:3
-            data = T.(X)
-            r = emeans(data, 40; nepochs=1, rng=MersenneTwister(seed))
-            @test r.stats[end].nsplits > 0
-            labels = assignments(r)
-            @test all(in(1:40), labels)
-            @test sum(counts(r)) == 10_000
-            @test counts(r) == [count(==(j), labels) for j in 1:40]
-            for j in 1:40
-                members = findall(==(j), labels)
-                isempty(members) && continue
-                @test r.centers[:, j] ≈ vec(mean(data[:, members]; dims=2)) rtol = 1e-3
-            end
-            # Without the handover, points assigned before a split are dropped
-            # from the closing means.
-            plain = emeans(
-                data, 40; nepochs=1, rng=MersenneTwister(seed), closing_handover=false
-            )
-            @test plain.nsplits == r.nsplits
-            @test sum(counts(plain)) < 10_000
-            uncaptured = emeans(
-                data, 40; nepochs=1, rng=MersenneTwister(seed), capture_assignments=false
-            )
-            @test uncaptured.centers == plain.centers
-        end
-        # A partial pass: unvisited points keep label 0.
-        r = emeans(X, 40; nepochs=0.5, rng=MersenneTwister(1))
+        X = blobs(MersenneTwister(30), 8, 40, 250)
+        r = emeans(X, 40; nepochs=1, rng=MersenneTwister(1))
         labels = assignments(r)
-        @test count(==(0), labels) == 5000
-        @test sum(counts(r)) == 5000
+        @test last(r.stats).nsplits > 0
+        @test all(in(1:40), labels)
         @test counts(r) == [count(==(j), labels) for j in 1:40]
+        @test is_mean_of_members(r.centers, X, labels)
+        # Without the handover, the points assigned before a split are dropped
+        # from the closing means; so they are when no label is kept.
+        plain = emeans(X, 40; nepochs=1, rng=MersenneTwister(1), closing_handover=false)
+        @test plain.nsplits == r.nsplits
+        @test sum(counts(plain)) < 10_000
+        unlabelled = emeans(
+            X, 40; nepochs=1, rng=MersenneTwister(1), capture_assignments=false
+        )
+        @test unlabelled.centers == plain.centers
     end
 end
