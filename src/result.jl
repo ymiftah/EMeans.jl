@@ -16,6 +16,8 @@ The output of [`emeans`](@ref).
 - `stats`: one [`EpochStats`](@ref) per pass.
 - `recipe`: the [`Recipe`](@ref) that was run.
 - `nsplits`: number of cluster revivals.
+- `spherical`: whether the clustering is by direction. The centroids then have
+  unit norm and the objective is the sum of `2 − 2⟨x, c⟩`.
 
 The labels are those of the last pass, taken while the centroids still moved,
 so a point is not always labelled with its nearest final centroid;
@@ -40,6 +42,7 @@ struct EmeansResult{
     stats::Vector{EpochStats}
     recipe::Recipe
     nsplits::Int
+    spherical::Bool
 end
 
 Clustering.wcounts(r::EmeansResult) = Float64.(r.counts)
@@ -62,10 +65,11 @@ end
 """
     assign(r::EmeansResult, X; chunk_size=nothing) -> (labels, distances)
 
-Assign each column of `X` to its nearest centroid of `r`.
+Assign each column of `X` to its nearest centroid of `r`. For a spherical
+result, the second output holds inner products, where higher is closer.
 """
 function assign(r::EmeansResult, X::AbstractMatrix{<:Real}; kwargs...)
-    return assign(r.centers, X; kwargs...)
+    return assign(r.centers, X; spherical=r.spherical, kwargs...)
 end
 
 """

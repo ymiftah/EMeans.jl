@@ -26,6 +26,13 @@ choosing.
     another cluster gains.
   - a number `τ`: move a centroid whose mass falls below `τ` times the mean.
   - `:none`: no revival.
+- `spherical=false`: cluster by direction. Each point goes to the centroid of
+  highest inner product and the centroids are kept on the unit sphere.
+  Normalise the points to unit norm first: this is not checked, and with
+  other norms long points weigh more and the objective is not a cosine one.
+- `max_points_per_centroid`: when `X` has more than this many points per
+  cluster, train on a random subset of `max_points_per_centroid * k` points.
+  The other points get label 0. By default all points are used.
 - `capture_assignments=true`: keep the label of each point from the last pass.
 - `closing_handover=true`: after a cost-based revival in the last pass,
   relabel the points it concerns, so that each centroid is the mean of the
@@ -66,6 +73,8 @@ function emeans(
     alpha0::Union{Nothing,Real}=nothing,
     init=:rand,
     revival::Union{Symbol,Real}=:cost,
+    spherical::Bool=false,
+    max_points_per_centroid::Union{Nothing,Integer}=nothing,
     capture_assignments::Bool=true,
     closing_handover::Bool=true,
     chunk_size::Union{Nothing,Integer}=nothing,
@@ -80,10 +89,12 @@ function emeans(
         throw(ArgumentError("display must be :none, :final or :iter, got :$display"))
     T = state_eltype(eltype(X))
     initial = initial_centers(init, X, k, rng)
+    subset = training_subset(X, k, max_points_per_centroid, rng)
+    trained = subset === nothing ? n : length(subset)
     st = EmeansState(
         d,
         k,
-        n;
+        trained;
         nepochs,
         batch_law,
         batch_size,
@@ -94,6 +105,7 @@ function emeans(
         rng=Random.Xoshiro(rand(rng, UInt64)),
         backend=KA.get_backend(X),
         kernels,
+        spherical,
     )
     begin!(st, initial)
     recipe = st.recipe
@@ -105,7 +117,8 @@ function emeans(
     second = handover ? Vector{Int}(undef, recipe.batch_size) : nothing
     order = Int[]
     for (epoch, rows) in enumerate(recipe.epoch_rows)
-        order = Random.randperm(rng, n)
+        order = Random.randperm(rng, trained)
+        subset === nothing || (order = subset[order])
         last_pass = epoch == length(recipe.epoch_rows)
         capture = capture_assignments && last_pass
         handover && last_pass && (st.handover = Handover(k))
@@ -142,9 +155,26 @@ function emeans(
         st.stats,
         recipe,
         st.nsplits,
+        spherical,
     )
     display === :none || print_summary(result)
     return result
+end
+
+"""
+Sorted columns to train on when `max_points_per_centroid` binds, or `nothing`
+to train on all of them.
+"""
+function training_subset(X, k, max_points_per_centroid, rng)
+    max_points_per_centroid === nothing && return nothing
+    max_points_per_centroid >= 1 || throw(
+        ArgumentError(
+            "max_points_per_centroid must be positive, got $max_points_per_centroid"
+        ),
+    )
+    limit = max_points_per_centroid * k
+    size(X, 2) > limit || return nothing
+    return sort!(initseeds(:rand, X, limit; rng))
 end
 
 function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)

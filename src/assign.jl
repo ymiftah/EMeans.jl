@@ -113,6 +113,10 @@ With `second=true`, `ws.second_labels` and `ws.second_distances` also receive
 the second-nearest centroid of each point (label 0 and an infinite distance
 when there is a single centroid). Among equal distances the runner-up is the
 higher label.
+
+With `raw=true` the scores `cnorm[j] − 2⟨x, c_j⟩` are returned as they are,
+without adding `‖x‖²`. Spherical mode uses this with `cnorm` set to zero: the
+score is then `−2⟨x, c_j⟩`, smallest for the most similar centroid.
 """
 function assign_block!(
     ws::AssignWorkspace{T},
@@ -120,6 +124,7 @@ function assign_block!(
     centers::Matrix{T},
     cnorm::Vector{T};
     second::Bool=false,
+    raw::Bool=false,
 ) where {T}
     k = size(centers, 2)
     block = size(ws.gram, 1)
@@ -172,6 +177,10 @@ function assign_block!(
     Threads.@threads for i in 1:m
         @inbounds begin
             labels[i] == 0 && continue
+            if raw
+                isfinite(best[i]) || (labels[i] = 0)   # reported below
+                continue
+            end
             xnorm = zero(T)
             @simd for l in axes(rows, 1)
                 xnorm += abs2(rows[l, i])
@@ -212,11 +221,16 @@ function centers_on(backend, ::Type{T}, centers::AbstractMatrix) where {T}
 end
 
 """
-    assign(centers, X; chunk_size=nothing) -> (labels, distances)
+    assign(centers, X; spherical=false, chunk_size=nothing) -> (labels, distances)
 
 Assign each column of `X` to its nearest column of `centers`. Returns the
 1-based labels and the squared Euclidean distances. Equal distances go to the
 lowest label.
+
+With `spherical=true`, each point goes to the centroid of highest inner
+product, and the inner products are returned in place of the distances
+(higher is closer). For unit-norm points and centroids these are cosine
+similarities.
 
 The computation runs where `X` lives: both outputs are arrays on the backend
 of `X` (plain `Vector`s for a CPU matrix).
@@ -227,6 +241,7 @@ and speed, not the result.
 function assign(
     centers::AbstractMatrix{<:Real},
     X::AbstractMatrix{<:Real};
+    spherical::Bool=false,
     chunk_size::Union{Nothing,Integer}=nothing,
     kernels::Bool=false,
 )
@@ -241,14 +256,16 @@ function assign(
     labels = KA.zeros(backend, Int, n)
     distances = KA.zeros(backend, T, n)
     ws = make_workspace(T, backend, kernels, d, k, chunk_size; max_points=n)
-    cnorm = column_norms!(KA.zeros(backend, T, k), C)
+    cnorm = KA.zeros(backend, T, k)
+    spherical || column_norms!(cnorm, C)
     chunk = chunk_length(ws)
     for first in 1:chunk:n
         m = min(chunk, n - first + 1)
         load_points!(ws, X, 1:n, first, m)
-        assign_block!(ws, m, C, cnorm)
+        assign_block!(ws, m, C, cnorm; raw=spherical)
         copyto!(labels, first, ws.labels, 1, m)
         copyto!(distances, first, ws.distances, 1, m)
     end
+    spherical && (distances .*= T(-0.5))    # scores −2⟨x, c⟩ to similarities
     return labels, distances
 end

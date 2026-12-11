@@ -59,12 +59,13 @@ function handover_finish!(
         end
     end
     if !isempty(search)
-        column_norms!(st.center_norms, st.centers)
+        st.spherical || column_norms!(st.center_norms, st.centers)
+        current = readout(st)
         found = Vector{Int}(undef, chunk)
         for first in 1:chunk:length(search)
             len = min(chunk, length(search) - first + 1)
             load_points!(ws, X, search, first, len)
-            assign_block!(ws, len, st.centers, st.center_norms)
+            assign_block!(ws, len, current, st.center_norms; raw=st.spherical)
             copyto!(found, 1, ws.labels, 1, len)
             for i in 1:len
                 labels[search[first + i - 1]] = found[i]
@@ -89,7 +90,7 @@ function handover_finish!(
     end
     twins = 0
     if !isempty(candidates)
-        centers = host_array(st.centers)
+        centers = host_array(readout(st))
         for first in 1:chunk:length(candidates)
             len = min(chunk, length(candidates) - first + 1)
             load_points!(ws, X, candidates, first, len)
