@@ -353,24 +353,40 @@ function accumulate_points!(
     ws = st.workspace
     chunk = chunk_length(ws)
     cost = st.revival === :cost
-    for first in 1:chunk:m
-        len = min(chunk, m - first + 1)
-        load_points!(ws, X, index, first, len)
-        assign_block!(ws, len, centers, st.center_norms; second=cost, raw=st.spherical)
-        # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
-        st.batch_objective += block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
-        labels_out === nothing || copyto!(labels_out, first, labels_host(ws), 1, len)
-        second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
-        accumulate_loaded!(
-            ws,
-            len,
-            st.batch_sums,
-            st.batch_counts,
-            st.batch_axis,
-            st.centers,
-            st.cluster_axes,
-            st.batch_removal,
-        )
+    try
+        for first in 1:chunk:m
+            len = min(chunk, m - first + 1)
+            load_points!(ws, X, index, first, len)
+            assign_block!(ws, len, centers, st.center_norms; second=cost, raw=st.spherical)
+            # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
+            st.batch_objective +=
+                block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
+            labels_out === nothing || copyto!(labels_out, first, labels_host(ws), 1, len)
+            second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
+            accumulate_loaded!(
+                ws,
+                len,
+                st.batch_sums,
+                st.batch_counts,
+                st.batch_axis,
+                st.centers,
+                st.cluster_axes,
+                st.batch_removal,
+            )
+        end
+    catch
+        # A later chunk threw after earlier chunks already wrote to the batch
+        # buffers; reset them if this call started a fresh batch so partial
+        # sums never leak into a subsequent batch.
+        if st.pending == 0
+            fill!(st.batch_sums, 0)
+            fill!(st.batch_counts, 0)
+            ws isa KernelWorkspace && fill!(ws.host_batch_counts, 0)
+            st.batch_axis === nothing || fill!(st.batch_axis, 0)
+            st.batch_removal === nothing || fill!(st.batch_removal, 0)
+            st.batch_objective = 0.0
+        end
+        rethrow()
     end
     st.pending += m
     return nothing

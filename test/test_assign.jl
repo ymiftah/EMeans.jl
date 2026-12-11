@@ -57,6 +57,22 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
         w1.rows .= X[:, 1:10]
         assign_block!(w1, 10, C[:, 1:1], cnorm[1:1]; second=true)
         @test all(iszero, w1.second_labels) && all(isinf, w1.second_distances)
+        # Single-block fast path matches the blocked path identically across
+        # (second, raw) combinations and ties.
+        ws_single = AssignWorkspace{Float32}(7, 23, 500)
+        ws_blocked = AssignWorkspace{Float32}(7, 23, 500; centroid_block=5)
+        ws_single.rows .= X
+        ws_blocked.rows .= X
+        for second in (false, true), raw in (false, true)
+            assign_block!(ws_single, 500, C, cnorm; second, raw)
+            assign_block!(ws_blocked, 500, C, cnorm; second, raw)
+            @test ws_single.labels == ws_blocked.labels
+            @test ws_single.distances == ws_blocked.distances
+            if second
+                @test ws_single.second_labels == ws_blocked.second_labels
+                @test ws_single.second_distances == ws_blocked.second_distances
+            end
+        end
     end
 
     @testset "invalid arguments" begin

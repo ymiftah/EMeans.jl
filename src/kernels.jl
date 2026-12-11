@@ -154,6 +154,7 @@ function load_points!(
         return nothing
     end
     host = ws.host_index
+    # Column indices are transferred as Int32 (supports up to 2^31 - 1 points).
     @inbounds for i in 1:len
         host[i] = Int32(index[first + i - 1])
     end
@@ -321,9 +322,14 @@ function assign_block!(
     need_objective::Bool=true,
     rows::AbstractMatrix{T}=view(ws.rows, :, 1:m),
 ) where {T}
-    # Only the rows in use: a repair round or a last batch can hold far
-    # fewer points than the buffer.
-    mul!(view(ws.gram, 1:m, :), rows', centers, T(-2), T(0))
+    need_objective &&
+        isempty(ws.host_labels) &&
+        throw(ArgumentError("assign_block! with need_objective=true requires a full workspace"))
+    # Contiguous m × k view of ws.gram so cuBLAS, MPS, and other BLAS backends
+    # always see a dense destination even when m < chunk.
+    k = size(centers, 2)
+    gram = reshape(view(vec(ws.gram), 1:(m * k)), m, k)
+    mul!(gram, rows', centers, T(-2), T(0))
     if second
         if raw
             select_kernel!(ws.backend, 128)(
@@ -331,7 +337,7 @@ function assign_block!(
                 ws.distances,
                 ws.second_labels,
                 ws.second_distances,
-                ws.gram,
+                gram,
                 cnorm,
                 rows,
                 Val(true),
@@ -344,7 +350,7 @@ function assign_block!(
                 ws.distances,
                 ws.second_labels,
                 ws.second_distances,
-                ws.gram,
+                gram,
                 cnorm,
                 rows,
                 Val(true),
@@ -359,7 +365,7 @@ function assign_block!(
                 ws.distances,
                 ws.second_labels,
                 ws.second_distances,
-                ws.gram,
+                gram,
                 cnorm,
                 rows,
                 Val(false),
@@ -372,7 +378,7 @@ function assign_block!(
                 ws.distances,
                 ws.second_labels,
                 ws.second_distances,
-                ws.gram,
+                gram,
                 cnorm,
                 rows,
                 Val(false),
@@ -401,7 +407,10 @@ block_objective(ws::KernelWorkspace, len::Integer) = ws.host_objective[1]
 
 batch_counts_host(ws::KernelWorkspace, _) = ws.host_batch_counts
 
-"The labels of the block on the host, valid after `assign_block!`."
+"""
+The labels of the block on the host, valid after `assign_block!(...; need_objective=true)`
+or `set_labels!` / `set_labels_host!`. Not refreshed when `need_objective=false`.
+"""
 labels_host(ws::KernelWorkspace) = ws.host_labels
 
 function set_labels!(ws::KernelWorkspace, labels::Vector{Int}, len::Integer)
@@ -517,13 +526,16 @@ function accumulate_loaded!(
     axis_sums,
     centers,
     cluster_axes,
-    removal,
+    removal;
+    tally::Bool=true,
 )
     group_by_label!(ws, len)       # the labels are on the host already
     copyto!(ws.order, 1, ws.host_order, 1, len)
     copyto!(ws.offsets, ws.host_offsets)
-    @inbounds for j in eachindex(ws.host_batch_counts)
-        ws.host_batch_counts[j] += ws.host_offsets[j + 1] - ws.host_offsets[j]
+    if tally
+        @inbounds for j in eachindex(ws.host_batch_counts)
+            ws.host_batch_counts[j] += ws.host_offsets[j + 1] - ws.host_offsets[j]
+        end
     end
     if axis_sums !== nothing
         projection_kernel!(ws.backend)(

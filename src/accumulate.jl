@@ -109,7 +109,8 @@ function accumulate_loaded!(
     axis_sums,
     centers,
     cluster_axes,
-    removal,
+    removal;
+    tally::Bool=true,
 )
     return accumulate_block!(
         sums,
