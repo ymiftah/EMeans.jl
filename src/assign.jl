@@ -95,6 +95,15 @@ function block_objective(ws::AssignWorkspace, len::Integer)
     return sum(Float64, view(ws.distances, 1:len))
 end
 
+"The labels of the block on the host, valid after `assign_block!`."
+labels_host(ws::AssignWorkspace) = ws.labels
+
+"""
+The batch counts on the host. A device workspace tallies them as it groups the
+points, so no readback is needed.
+"""
+batch_counts_host(::AssignWorkspace, batch_counts) = batch_counts
+
 "Overwrite the labels of the first `len` points of the workspace."
 function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, len::Integer)
     copyto!(ws.labels, 1, labels, 1, len)
@@ -299,7 +308,7 @@ function assign_scored(
         m = min(chunk, n - first + 1)
         load_points!(ws, X, 1:n, first, m)
         assign_block!(ws, m, C, cnorm; raw)
-        copyto!(labels, first, ws.labels, 1, m)
+        copyto!(labels, first, labels_host(ws), 1, m)
         copyto!(distances, first, ws.distances, 1, m)
     end
     return labels, distances

@@ -1,0 +1,13 @@
+dataset	d	k	stage	host_ms	device_ms
+mix-d64	64	1024	load	0.324	0.424
+mix-d64	64	1024	product	14.815	2.988
+mix-d64	64	1024	select	6.695	2.206
+mix-d64	64	1024	accumulate	0.35	1.303
+mix-d32	32	256	load	0.201	0.339
+mix-d32	32	256	product	2.391	0.602
+mix-d32	32	256	select	1.772	0.811
+mix-d32	32	256	accumulate	0.167	1.182
+mix-d128	128	4096	load	0.681	0.298
+mix-d128	128	4096	product	107.634	4.83
+mix-d128	128	4096	select	14.188	3.678
+mix-d128	128	4096	accumulate	0.697	0.68

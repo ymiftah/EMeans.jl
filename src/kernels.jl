@@ -19,6 +19,19 @@ struct KernelWorkspace{T<:AbstractFloat,B,M<:AbstractMatrix{T},V<:AbstractVector
     second_labels::VI
     index::VI               # columns to gather, on the device
     host_index::Vector{Int}
+    # One readback per block serves the zero check, the labels the caller
+    # wants, the grouping and the objective (see `assign_block!`).
+    host_labels::Vector{Int}    # chunk + 1: the last slot carries the objective
+    host_objective::Vector{Float64}
+    block_sum::M            # 1 × 1
+    host_batch_counts::Vector{Float64}
+    # Grouping of the block by label, for `accumulate_loaded!`.
+    host_order::Vector{Int}
+    host_offsets::Vector{Int}   # k + 1
+    host_cursor::Vector{Int}    # k
+    order::VI               # points grouped by cluster
+    offsets::VI             # cluster j owns order[offsets[j]:offsets[j+1]-1]
+    projection::V           # ⟨x − c_a, u_a⟩ of each point
 end
 
 function KernelWorkspace{T}(
@@ -38,7 +51,7 @@ function KernelWorkspace{T}(
     rows = KA.zeros(backend, T, d, chunk)
     gram = KA.zeros(backend, T, k, chunk)
     distances = KA.zeros(backend, T, chunk)
-    labels = KA.zeros(backend, Int, chunk)
+    labels = KA.zeros(backend, Int, chunk + 1)
     return KernelWorkspace{T,typeof(backend),typeof(rows),typeof(distances),typeof(labels)}(
         backend,
         rows,
@@ -49,6 +62,16 @@ function KernelWorkspace{T}(
         KA.zeros(backend, Int, chunk),
         KA.zeros(backend, Int, chunk),
         Vector{Int}(undef, chunk),
+        Vector{Int}(undef, chunk + 1),
+        zeros(1),
+        KA.zeros(backend, T, 1, 1),
+        zeros(k),
+        Vector{Int}(undef, chunk),
+        Vector{Int}(undef, k + 1),
+        Vector{Int}(undef, k),
+        KA.zeros(backend, Int, chunk),
+        KA.zeros(backend, Int, k + 1),
+        KA.zeros(backend, T, chunk),
     )
 end
 
@@ -67,6 +90,11 @@ host_array(x::AbstractArray) = Array(x)
     @inbounds rows[l, i] = X[l, index[i]]
 end
 
+# Kernels on a device are queued in order, and reading a result back waits for
+# them: a synchronization per kernel is a round trip. Host arrays are read
+# directly, so on the CPU backend every kernel is waited for.
+sync_host(ws::KernelWorkspace) = ws.backend isa KA.CPU && KA.synchronize(ws.backend)
+
 function load_points!(
     ws::KernelWorkspace, X::AbstractMatrix, index, first::Integer, len::Integer
 )
@@ -76,7 +104,7 @@ function load_points!(
     end
     copyto!(ws.index, 1, host, 1, len)
     gather_kernel!(ws.backend)(ws.rows, X, ws.index; ndrange=(size(ws.rows, 1), len))
-    KA.synchronize(ws.backend)
+    sync_host(ws)
     return nothing
 end
 
@@ -126,6 +154,18 @@ end
     end
 end
 
+# The objective of a block rides along with its labels: the sum of the
+# distances, as the bits of a float in the slot after the last label, so that
+# one readback brings both.
+float_bits(x::Float32) = Int(reinterpret(Int32, x))
+float_bits(x::Float64) = reinterpret(Int, x)
+bits_float(::Type{Float32}, b::Int) = reinterpret(Float32, Int32(b))
+bits_float(::Type{Float64}, b::Int) = reinterpret(Float64, b)
+
+@kernel function objective_kernel!(labels, @Const(block_sum), m::Int)
+    @inbounds labels[m + 1] = float_bits(block_sum[1])
+end
+
 function assign_block!(
     ws::KernelWorkspace{T},
     m::Integer,
@@ -149,61 +189,115 @@ function assign_block!(
         raw;
         ndrange=m,
     )
-    KA.synchronize(ws.backend)
-    any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
+    sum!(ws.block_sum, reshape(view(ws.distances, 1:m), 1, m))
+    objective_kernel!(ws.backend)(ws.labels, ws.block_sum, Int(m); ndrange=1)
+    sync_host(ws)
+    # The only readback of the block: it waits for the kernels above.
+    copyto!(ws.host_labels, 1, ws.labels, 1, m + 1)
+    ws.host_objective[1] = Float64(bits_float(T, ws.host_labels[m + 1]))
+    any(iszero, view(ws.host_labels, 1:m)) && throw_no_nearest()
     return nothing
 end
 
-block_objective(ws::KernelWorkspace, len::Integer) = Float64(sum(view(ws.distances, 1:len)))
+block_objective(ws::KernelWorkspace, len::Integer) = ws.host_objective[1]
+
+batch_counts_host(ws::KernelWorkspace, _) = ws.host_batch_counts
+
+"The labels of the block on the host, valid after `assign_block!`."
+labels_host(ws::KernelWorkspace) = ws.host_labels
 
 function set_labels!(ws::KernelWorkspace, labels::Vector{Int}, len::Integer)
-    copyto!(ws.labels, 1, labels, 1, len)
+    return set_labels!(ws, labels, 1, len)
+end
+
+function set_labels!(ws::KernelWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
+    copyto!(ws.host_labels, 1, labels, first, len)
+    copyto!(ws.labels, 1, ws.host_labels, 1, len)
     return nothing
 end
 
-# One work item per cluster: it scans the labels of the block and adds the
-# points that are its own, in order.
+# A scan of all labels per cluster costs O(k·m) reads per block, and is
+# slow on a device. Instead the labels are grouped on the host by a stable
+# counting sort, and each output element sums over its cluster's segment.
+"Group the first `len` points by label: `order` and `offsets` on the host."
+function group_by_label!(ws::KernelWorkspace, len::Integer)
+    labels, order = ws.host_labels, ws.host_order
+    offsets, cursor = ws.host_offsets, ws.host_cursor
+    k = length(cursor)
+    fill!(offsets, 0)
+    for i in 1:len             # checked: a label outside 1:k is a bug upstream
+        offsets[labels[i] + 1] += 1
+    end
+    offsets[1] = 1
+    @inbounds for j in 1:k
+        offsets[j + 1] += offsets[j]
+        cursor[j] = offsets[j]
+    end
+    for i in 1:len
+        a = labels[i]
+        order[cursor[a]] = i
+        cursor[a] += 1
+    end
+    return nothing
+end
+
+@kernel function projection_kernel!(
+    projection, @Const(rows), @Const(labels), @Const(centers), @Const(cluster_axes)
+)
+    i = @index(Global, Linear)
+    @inbounds begin
+        j = labels[i]
+        p = zero(eltype(projection))
+        for l in axes(rows, 1)
+            p += (rows[l, i] - centers[l, j]) * cluster_axes[l, j]
+        end
+        projection[i] = p
+    end
+end
+
+# One work item per output element, so no two items write the same one. The
+# first row of items also owns the cluster's count and removal margin.
 @kernel function accumulate_kernel!(
     sums,
     counts,
     axis_sums,
     removal,
     @Const(rows),
-    @Const(labels),
+    @Const(order),
+    @Const(offsets),
     @Const(centers),
-    cluster_axes,
+    @Const(projection),
     @Const(distances),
     @Const(second_distances),
-    m::Int,
 )
-    j = @index(Global, Linear)
+    l, j = @index(Global, NTuple)
     @inbounds begin
         T = eltype(rows)
-        count = zero(eltype(counts))
+        first, last = offsets[j], offsets[j + 1] - 1
+        total = zero(T)
+        axis_total = zero(T)
         margin_sum = zero(T)
-        for i in 1:m
-            labels[i] == j || continue
-            for l in axes(rows, 1)
-                sums[l, j] += rows[l, i]
+        for t in first:last
+            i = order[t]
+            x = rows[l, i]
+            total += x
+            if axis_sums !== nothing
+                axis_total += projection[i] * (x - centers[l, j])
             end
-            count += one(count)
-            if removal !== nothing
+            if removal !== nothing && l == 1
                 margin = second_distances[i] - distances[i]
                 margin_sum += ifelse(isfinite(margin), margin, zero(T))
             end
-            if axis_sums !== nothing
-                p = zero(T)
-                for l in axes(rows, 1)
-                    p += (rows[l, i] - centers[l, j]) * cluster_axes[l, j]
-                end
-                for l in axes(rows, 1)
-                    axis_sums[l, j] += p * (rows[l, i] - centers[l, j])
-                end
-            end
         end
-        counts[j] += count
-        if removal !== nothing
-            removal[j] += margin_sum
+        sums[l, j] += total
+        if axis_sums !== nothing
+            axis_sums[l, j] += axis_total
+        end
+        if l == 1
+            counts[j] += eltype(counts)(last - first + 1)
+            if removal !== nothing
+                removal[j] += margin_sum
+            end
         end
     end
 end
@@ -218,21 +312,32 @@ function accumulate_loaded!(
     cluster_axes,
     removal,
 )
+    group_by_label!(ws, len)       # the labels are on the host already
+    copyto!(ws.order, 1, ws.host_order, 1, len)
+    copyto!(ws.offsets, ws.host_offsets)
+    @inbounds for j in eachindex(ws.host_batch_counts)
+        ws.host_batch_counts[j] += ws.host_offsets[j + 1] - ws.host_offsets[j]
+    end
+    if axis_sums !== nothing
+        projection_kernel!(ws.backend)(
+            ws.projection, ws.rows, ws.labels, centers, cluster_axes; ndrange=len
+        )
+    end
     accumulate_kernel!(ws.backend)(
         sums,
         counts,
         axis_sums,
         removal,
         ws.rows,
-        ws.labels,
+        ws.order,
+        ws.offsets,
         centers,
-        cluster_axes,
+        ws.projection,
         ws.distances,
-        ws.second_distances,
-        Int(len);
-        ndrange=length(counts),
+        ws.second_distances;
+        ndrange=size(sums),
     )
-    KA.synchronize(ws.backend)
+    sync_host(ws)
     return nothing
 end
 
@@ -277,7 +382,7 @@ function ema_update!(
         alpha == 1;
         ndrange=length(usage),
     )
-    KA.synchronize(ws.backend)
+    sync_host(ws)
     return nothing
 end
 
@@ -306,6 +411,6 @@ function axes_update!(
     axes_kernel!(ws.backend)(
         stats, batch, cluster_axes, counts, T(weight); ndrange=length(counts)
     )
-    KA.synchronize(ws.backend)
+    sync_host(ws)
     return nothing
 end
