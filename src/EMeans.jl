@@ -4,12 +4,37 @@
 Julia port of e-means (Bessa et al., 2026), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-The implementation plan lives in `docs/PLAN.md`.
+The main entry point is [`emeans`](@ref). The implementation plan lives in
+`docs/PLAN.md`.
 """
 module EMeans
 
+using LinearAlgebra: mul!, norm
+using Random: Random, AbstractRNG
+using Clustering:
+    Clustering,
+    ClusteringResult,
+    KmeansResult,
+    SeedingAlgorithm,
+    assignments,
+    counts,
+    initseeds,
+    nclusters,
+    wcounts
+
+export emeans, assign, EmeansResult, EpochStats
+export EmeansState, BatchStats, begin!, update!, step!, end_epoch!, finalize!
 export Recipe, scheduled_alpha
+# Re-exported from Clustering.jl.
+export assignments, counts, nclusters, wcounts, KmeansResult
 
 include("recipe.jl")
+include("assign.jl")
+include("accumulate.jl")
+include("state.jl")
+include("update.jl")
+include("revival.jl")
+include("result.jl")
+include("train.jl")
 
 end # module

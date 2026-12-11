@@ -379,7 +379,7 @@ Each milestone is one pull request with its tests.
 | # | Scope | Done when |
 |---|---|---|
 | M0 | CI (Julia 1.10 and latest), formatter, test skeleton, `Recipe` and `recipe.jl` | Recipe functions equal golden values exported from the Python for a grid of `(n, d, k, T)`, including fractional `T` and both batch laws |
-| M1 | CPU core: assignment, sums, EMA update, mass-based revival, closing mean without handover, `EmeansState` lifecycle, `emeans`, `assign`, `EmeansResult` | Lloyd-equivalence test passes; loss on synthetic blobs within tolerance of `Clustering.kmeans`; Clustering.jl accessors work |
+| M1 | CPU core: assignment, sums, axis statistics `U`, EMA update, mass-based revival (the default until M2), closing mean without handover, `EmeansState` lifecycle, `emeans`, `assign`, `EmeansResult` | Lloyd-equivalence test passes; loss on synthetic blobs within tolerance of `Clustering.kmeans`; Clustering.jl accessors work |
 | M2 | Cost-based revival: top-2 assignment, `R`/`U`/axes, pairing rule, Gaussian half-mean splits; becomes the default | Unit tests per rule of 3.5; no empty clusters on a dataset built to produce them; loss not worse than M1 |
 | M3 | Closing handover and twin reassignment | Hand-built scenarios for each handover case; final counts sum to the pass's rows; returned centroids equal the means of returned labels |
 | M4 | KA backend: kernels of section 6, generic over array type | Full test suite passes on JLArrays in CI and on CUDA manually; CPU results match the M1–M3 path within floating-point tolerance |
