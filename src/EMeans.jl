@@ -11,6 +11,7 @@ module EMeans
 
 using LinearAlgebra: mul!, norm
 using Random: Random, AbstractRNG
+using Statistics: median
 using Clustering:
     Clustering,
     ClusteringResult,
