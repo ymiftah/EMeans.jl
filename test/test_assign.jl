@@ -48,6 +48,34 @@ end
     @test tied_labels[4] == 1
     @test tied_labels[end] == 1
 
+    # Runner-up: the second-nearest centroid and its distance.
+    ws = AssignWorkspace{Float32}(7, 23, 500; centroid_block=5)
+    ws.rows .= X
+    assign_block!(ws, 500, C, cnorm; second=true)
+    @test ws.labels == expected_labels
+    for i in 1:500
+        all_dists = [sum(abs2, Float64.(X[:, i]) .- C[:, j]) for j in 1:23]
+        order = sortperm(all_dists)
+        @test ws.second_labels[i] == order[2]
+        @test ws.second_distances[i] ≈ all_dists[order[2]] rtol = 1e-3
+        @test ws.second_distances[i] >= ws.distances[i]
+    end
+    # Among equal distances the runner-up is the higher label.
+    ws.rows[:, 1:25] .= D
+    dnorm = column_norms!(Vector{Float32}(undef, 25), D)
+    wd = AssignWorkspace{Float32}(7, 25, 25)
+    wd.rows .= D
+    assign_block!(wd, 25, D, dnorm; second=true)
+    @test (wd.labels[1], wd.second_labels[1]) == (1, 4)
+    @test wd.second_distances[1] == wd.distances[1] == 0
+    # A single centroid has no runner-up.
+    w1 = AssignWorkspace{Float32}(7, 1, 10)
+    w1.rows .= X[:, 1:10]
+    assign_block!(w1, 10, C[:, 1:1], cnorm[1:1]; second=true)
+    @test all(==(1), w1.labels)
+    @test all(==(0), w1.second_labels)
+    @test all(isinf, w1.second_distances)
+
     # Element types: Float64 stays, everything else is computed in Float32.
     @test eltype(assign(Float64.(C), Float64.(X))[2]) == Float64
     @test eltype(assign(C, round.(Int, 10 .* X))[2]) == Float32
@@ -82,6 +110,24 @@ end
     @test counts == [count(==(j), labels) for j in 1:k]
     @test sums ≈ expected_sums rtol = 1e-4
     @test axis_sums ≈ expected_axis rtol = 1e-3
+
+    # Removal costs: the margins d2 − d1, summed per cluster; a non-finite
+    # margin (no runner-up) counts as zero.
+    d1 = rand(rng, Float32, m)
+    d2 = d1 .+ rand(rng, Float32, m)
+    d2[1:10] .= Inf32
+    removal = zeros(Float32, k)
+    fill!(sums, 0)
+    fill!(counts, 0)
+    accumulate_block!(
+        sums, counts, nothing, rows, labels, centers, nothing, removal, d1, d2
+    )
+    expected_removal = zeros(k)
+    for i in 11:m
+        expected_removal[labels[i]] += Float64(d2[i]) - d1[i]
+    end
+    @test removal ≈ expected_removal rtol = 1e-3
+    @test sums ≈ expected_sums rtol = 1e-4
 
     # Without axis statistics, and accumulating in Float64.
     wide_sums, wide_counts = zeros(Float64, d, k), zeros(Float64, k)

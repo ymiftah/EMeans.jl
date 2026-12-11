@@ -9,17 +9,20 @@ The output of [`emeans`](@ref).
 - `centers`: the `d×k` centroids.
 - `assignments`: the label of each point from the last pass, or `nothing` when
   they were not captured. Label 0 marks a point the last pass did not visit.
-- `counts`: the size of each cluster in the last pass.
+- `counts`: the number of points behind each centroid's closing mean.
 - `objective`: the sum of squared distances of each pass, measured while the
   centroids move. It is not the error of the final centroids.
 - `stats`: one [`EpochStats`](@ref) per pass.
 - `recipe`: the [`Recipe`](@ref) that was run.
 - `nsplits`: number of cluster revivals.
 
-The labels are those of the last pass, taken while the centroids still moved.
-Each centroid is the exact mean of the points labelled with it, but a point
-is not always labelled with its nearest final centroid; [`assign`](@ref)
-gives those labels.
+The labels are those of the last pass, taken while the centroids still moved,
+so a point is not always labelled with its nearest final centroid;
+[`assign`](@ref) gives those labels.
+
+Each centroid is the exact mean of the points labelled with it, except around
+a cost-based revival during the last pass: both centroids of such a split are
+the mean of the points they received after it, and `counts` counts only those.
 
 `Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
 type.

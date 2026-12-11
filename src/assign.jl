@@ -15,6 +15,8 @@ struct AssignWorkspace{T<:AbstractFloat}
     gram::Matrix{T}        # centroid_block × chunk: inner products
     distances::Vector{T}
     labels::Vector{Int}
+    second_distances::Vector{T}   # runner-up, filled on request
+    second_labels::Vector{Int}
 end
 
 function AssignWorkspace{T}(
@@ -34,6 +36,8 @@ function AssignWorkspace{T}(
     return AssignWorkspace{T}(
         Matrix{T}(undef, d, chunk),
         Matrix{T}(undef, block, chunk),
+        Vector{T}(undef, chunk),
+        Vector{Int}(undef, chunk),
         Vector{T}(undef, chunk),
         Vector{Int}(undef, chunk),
     )
@@ -66,15 +70,24 @@ function gather_columns!(rows::Matrix{T}, X::AbstractMatrix, index) where {T}
 end
 
 """
-    assign_block!(ws, m, centers, cnorm)
+    assign_block!(ws, m, centers, cnorm; second=false)
 
 Assign the first `m` points of `ws.rows` to their nearest column of `centers`.
 `cnorm` holds the squared norms of the centroids. On return `ws.labels[1:m]`
 holds the labels and `ws.distances[1:m]` the squared distances. Equal
 distances go to the lowest label.
+
+With `second=true`, `ws.second_labels` and `ws.second_distances` also receive
+the second-nearest centroid of each point (label 0 and an infinite distance
+when there is a single centroid). Among equal distances the runner-up is the
+higher label.
 """
 function assign_block!(
-    ws::AssignWorkspace{T}, m::Integer, centers::Matrix{T}, cnorm::Vector{T}
+    ws::AssignWorkspace{T},
+    m::Integer,
+    centers::Matrix{T},
+    cnorm::Vector{T};
+    second::Bool=false,
 ) where {T}
     k = size(centers, 2)
     block = size(ws.gram, 1)
@@ -82,20 +95,45 @@ function assign_block!(
     best, labels = ws.distances, ws.labels
     fill!(view(best, 1:m), T(Inf))
     fill!(view(labels, 1:m), 0)
+    next, next_labels = ws.second_distances, ws.second_labels
+    if second
+        fill!(view(next, 1:m), T(Inf))
+        fill!(view(next_labels, 1:m), 0)
+    end
     for first in 1:block:k
         width = min(block, k - first + 1)
         gram = view(ws.gram, 1:width, 1:m)
         mul!(gram, view(centers, :, first:(first + width - 1))', rows)
-        Threads.@threads for i in 1:m
-            @inbounds begin
-                score, label = best[i], labels[i]
-                for j in 1:width
-                    s = cnorm[first + j - 1] - 2 * gram[j, i]
-                    if s < score
-                        score, label = s, first + j - 1
+        if second
+            Threads.@threads for i in 1:m
+                @inbounds begin
+                    score, label = best[i], labels[i]
+                    score2, label2 = next[i], next_labels[i]
+                    for j in 1:width
+                        s = cnorm[first + j - 1] - 2 * gram[j, i]
+                        if s < score
+                            score2, label2 = score, label
+                            score, label = s, first + j - 1
+                        elseif s < score2
+                            score2, label2 = s, first + j - 1
+                        end
                     end
+                    best[i], labels[i] = score, label
+                    next[i], next_labels[i] = score2, label2
                 end
-                best[i], labels[i] = score, label
+            end
+        else
+            Threads.@threads for i in 1:m
+                @inbounds begin
+                    score, label = best[i], labels[i]
+                    for j in 1:width
+                        s = cnorm[first + j - 1] - 2 * gram[j, i]
+                        if s < score
+                            score, label = s, first + j - 1
+                        end
+                    end
+                    best[i], labels[i] = score, label
+                end
             end
         end
     end
@@ -112,6 +150,7 @@ function assign_block!(
             else
                 labels[i] = 0   # reported below
             end
+            second && (next[i] = max(next[i] + xnorm, zero(T)))
         end
     end
     any(iszero, view(labels, 1:m)) && throw(

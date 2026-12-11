@@ -20,8 +20,12 @@ choosing.
 - `init=:rand`: initial centroids. A seeding algorithm name or object of
   Clustering.jl (`:rand`, `:kmpp`, ...), a vector of `k` column indices, or a
   `d×k` matrix.
-- `revival=$UNUSED_THRESHOLD`: a cluster whose mass falls below this fraction
-  of the mean is revived by splitting a busy cluster. `:none` disables it.
+- `revival=:cost`: how clusters that receive too few points are revived, by
+  splitting a busy cluster in two.
+  - `:cost`: move a centroid when removing it costs less than splitting
+    another cluster gains.
+  - a number `τ`: move a centroid whose mass falls below `τ` times the mean.
+  - `:none`: no revival.
 - `capture_assignments=true`: keep the label of each point from the last pass.
 - `chunk_size`: points assigned at once; affects memory and speed only.
 - `rng`: random number generator for the initialisation, the shuffling and
@@ -47,7 +51,7 @@ function emeans(
     batch_size::Union{Nothing,Integer}=nothing,
     alpha0::Union{Nothing,Real}=nothing,
     init=:rand,
-    revival::Union{Symbol,Real}=UNUSED_THRESHOLD,
+    revival::Union{Symbol,Real}=:cost,
     capture_assignments::Bool=true,
     chunk_size::Union{Nothing,Integer}=nothing,
     rng::AbstractRNG=Random.default_rng(),

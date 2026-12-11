@@ -54,15 +54,16 @@ the last call to `update!`. The caller loads and shuffles the points.
 
 # Keywords
 - `nepochs`, `batch_law`, `batch_size`, `alpha0`: see [`Recipe`](@ref).
-- `revival`: `:none`, or the mass threshold below which a cluster is revived,
-  as a fraction of the mean mass (default `$UNUSED_THRESHOLD`).
+- `revival`: `:cost` (default), `:none`, or a mass threshold; see
+  [`emeans`](@ref).
 - `chunk_size`: points assigned at once; affects memory and speed only.
 - `eltype`: float type of the model, `Float32` (default) or `Float64`.
 - `rng`: random number generator for revivals.
 """
 mutable struct EmeansState{T<:AbstractFloat,A<:AbstractFloat,R<:AbstractRNG}
     const recipe::Recipe
-    const unused_threshold::Float64      # 0 disables revival
+    const revival::Symbol                # :cost, :mass or :none
+    const unused_threshold::Float64      # mass rule only
     const rng::R
     # Model: positions c_j and masses N_j.
     const centers::Matrix{T}
@@ -72,6 +73,9 @@ mutable struct EmeansState{T<:AbstractFloat,A<:AbstractFloat,R<:AbstractRNG}
     const cluster_axes::Union{Nothing,Matrix{T}}
     const batch_axis::Union{Nothing,Matrix{T}}
     axis_scale::Float64
+    # Removal costs R (cost-based revival only) and their batch sums.
+    const removal::Union{Nothing,Vector{T}}
+    const batch_removal::Union{Nothing,Vector{T}}
     # Statistics of the batch being accumulated (Float64 for very large batches).
     const batch_sums::Matrix{A}
     const batch_counts::Vector{A}
@@ -102,7 +106,7 @@ function EmeansState(
     batch_law::Symbol=:auto,
     batch_size::Union{Nothing,Integer}=nothing,
     alpha0::Union{Nothing,Real}=nothing,
-    revival::Union{Symbol,Real}=UNUSED_THRESHOLD,
+    revival::Union{Symbol,Real}=:cost,
     chunk_size::Union{Nothing,Integer}=nothing,
     eltype::Type{<:AbstractFloat}=Float32,
     rng::AbstractRNG=Random.default_rng(),
@@ -110,12 +114,14 @@ function EmeansState(
     T = eltype
     T in (Float32, Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
     recipe = Recipe(n, d, k; nepochs, batch_law, batch_size, alpha0)
-    threshold = resolve_revival(revival)
+    mode, threshold = resolve_revival(revival, k)
     A = recipe.batch_size > FLOAT32_COUNT_LIMIT ? Float64 : T
-    track = threshold > 0
+    track = mode !== :none
+    cost = mode === :cost
     cluster_axes = track ? random_unit_columns(rng, T, d, k) : nothing
     return EmeansState{T,A,typeof(rng)}(
         recipe,
+        mode,
         threshold,
         rng,
         zeros(T, d, k),
@@ -124,6 +130,8 @@ function EmeansState(
         cluster_axes,
         track ? zeros(T, d, k) : nothing,
         1.0,
+        cost ? zeros(T, k) : nothing,
+        cost ? zeros(T, k) : nothing,
         zeros(A, d, k),
         zeros(A, k),
         zeros(T, k),
@@ -144,19 +152,27 @@ function EmeansState(
     )
 end
 
-function resolve_revival(revival::Symbol)
-    revival === :none && return 0.0
-    revival === :cost &&
-        throw(ArgumentError("cost-based revival (revival=:cost) is not implemented yet"))
+"""
+Resolve the `revival` keyword to `(mode, mass_threshold)`. Cost-based revival
+needs a second-nearest centroid, so a single cluster has no revival.
+"""
+function resolve_revival(revival::Symbol, k::Integer)
+    revival === :none && return :none, 0.0
+    revival === :cost && return (k > 1 ? :cost : :none), 0.0
     return throw(
-        ArgumentError("revival must be :none or a non-negative number, got :$revival")
+        ArgumentError(
+            "revival must be :cost, :none or a non-negative number, got :$revival"
+        ),
     )
 end
 
-function resolve_revival(revival::Real)
-    (isfinite(revival) && revival >= 0) ||
-        throw(ArgumentError("revival must be :none or a non-negative number, got $revival"))
-    return Float64(revival)
+function resolve_revival(revival::Real, k::Integer)
+    (isfinite(revival) && revival >= 0) || throw(
+        ArgumentError(
+            "revival must be :cost, :none or a non-negative number, got $revival"
+        ),
+    )
+    return (revival > 0 ? :mass : :none), Float64(revival)
 end
 
 function random_unit_columns(rng::AbstractRNG, ::Type{T}, d::Integer, k::Integer) where {T}
@@ -261,10 +277,11 @@ function accumulate_points!(
     end
     ws = st.workspace
     chunk = chunk_length(ws)
+    cost = st.revival === :cost
     for first in 1:chunk:m
         len = min(chunk, m - first + 1)
         gather_columns!(ws.rows, X, view(index, first:(first + len - 1)))
-        assign_block!(ws, len, st.centers, st.center_norms)
+        assign_block!(ws, len, st.centers, st.center_norms; second=cost)
         labels = view(ws.labels, 1:len)
         st.batch_objective += sum(Float64, view(ws.distances, 1:len))
         labels_out === nothing || copyto!(labels_out, first, ws.labels, 1, len)
@@ -276,6 +293,9 @@ function accumulate_points!(
             labels,
             st.centers,
             st.cluster_axes,
+            st.batch_removal,
+            cost ? ws.distances : nothing,
+            cost ? ws.second_distances : nothing,
         )
     end
     st.pending += m
@@ -301,7 +321,7 @@ function update!(st::EmeansState)
         throw(ArgumentError("the batch holds $(st.pending) points, expected $expected"))
     alpha = scheduled_alpha(st.recipe, st.step)
     apply_statistics!(st, alpha)
-    if st.unused_threshold > 0 && (st.step + 1) % CHECK_UNUSED_EVERY == 0
+    if st.revival !== :none && (st.step + 1) % CHECK_UNUSED_EVERY == 0
         revive_unused!(st)
     end
     st.step += 1

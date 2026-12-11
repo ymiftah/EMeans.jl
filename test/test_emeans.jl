@@ -15,7 +15,8 @@ total_cost(r, X) = sum(Float64, assign(r, X)[2])
     n = size(X, 2)
 
     @testset "result invariants" begin
-        r = emeans(X, 20; rng=MersenneTwister(1))
+        # Mass-based revival keeps the closing invariant below exact.
+        r = emeans(X, 20; rng=MersenneTwister(1), revival=0.1)
         @test r isa Clustering.ClusteringResult
         @test size(r.centers) == (8, 20)
         @test eltype(r.centers) == Float32
@@ -96,7 +97,7 @@ total_cost(r, X) = sum(Float64, assign(r, X)[2])
         @test length(r.objective) == 3
         @test sum(counts(r)) == n
         # Below one pass, the points not visited keep label 0.
-        r = emeans(X, 20; nepochs=0.5, rng=MersenneTwister(7))
+        r = emeans(X, 20; nepochs=0.5, rng=MersenneTwister(7), revival=0.1)
         @test count(==(0), assignments(r)) == n ÷ 2
         @test sum(counts(r)) == n ÷ 2
         @test_throws ArgumentError KmeansResult(r, X)
@@ -114,7 +115,7 @@ total_cost(r, X) = sum(Float64, assign(r, X)[2])
         @test_throws ArgumentError emeans(X, 0)
         @test_throws ArgumentError emeans(X, n + 1)
         @test_throws ArgumentError emeans(X, 20; display=:loud)
-        @test_throws ArgumentError emeans(X, 20; revival=:cost)
+        @test_throws ArgumentError emeans(X, 20; revival=:always)
         bad = copy(X)
         bad[1, 1] = Inf32
         @test_throws ArgumentError emeans(bad, 20; init=collect(2:21))
