@@ -66,7 +66,7 @@ function handover_finish!(
             len = min(chunk, length(search) - first + 1)
             load_points!(ws, X, search, first, len)
             assign_block!(ws, len, current, st.center_norms; raw=st.spherical)
-            copyto!(found, 1, ws.labels, 1, len)
+            copyto!(found, 1, labels_host(ws), 1, len)
             for i in 1:len
                 labels[search[first + i - 1]] = found[i]
             end
