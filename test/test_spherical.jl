@@ -82,9 +82,10 @@ using JLArrays: JLArray
     end
 
     @testset "revival, on the host and on a device" begin
-        # A centroid opposite to the data receives nothing until it is revived.
+        # A centroid opposite to the mean direction is rarely chosen; both
+        # revival rules replace low-usage centroids on any seed.
         init = hcat(X[:, 1:14], -normalize_columns!(zeros(Float32, 6, 1), mean(X; dims=2)))
-        for (revival, nepochs) in ((:cost, 1), (0.1, 3))
+        for (revival, nepochs) in ((:cost, 1), (0.5, 3))
             kwargs = (; init, spherical=true, revival, nepochs)
             host = emeans(X, 15; rng=MersenneTwister(2), kwargs...)
             device = emeans(JLArray(X), 15; rng=MersenneTwister(2), kwargs...)
