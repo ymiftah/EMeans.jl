@@ -1,6 +1,34 @@
 name = "EMeans"
 uuid = "5b246c49-7d27-4471-b465-8bffca133eeb"
+authors = ["ymiftah and contributors"]
 version = "0.1.0-DEV"
 
+[deps]
+Clustering = "aaaa29a8-35af-508c-8bc3-b662a17a0fe5"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+
 [compat]
+Aqua = "0.8"
+Clustering = "0.15"
+JET = "0.9, 0.10, 0.11, 0.12, 0.13"
+JLArrays = "0.5"
+KernelAbstractions = "0.10"
+LinearAlgebra = "1"
+Random = "1"
+Statistics = "1"
+Test = "1"
 julia = "1.10"
+
+[extras]
+Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
+JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
+JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Aqua", "JET", "JLArrays", "LinearAlgebra", "Statistics", "Test"]

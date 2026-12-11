@@ -226,9 +226,19 @@ One bias `b_j` per cluster; assignment minimises `‖x − c_j‖² − b_j`.
   first.
 - **Statistics** use the capped labels and unbiased distances.
 
-M6 starts with a line-by-line reading of `e_means_balanced_numpy.py` and
-`balanced_recipe.py` to pin the cap schedule and the lazy runner-up search
-before any code is written.
+As implemented (M6), with these differences from the reference:
+
+- The second choice is searched for every point whenever the cap is active.
+  The reference searches it only for the points of over-full clusters when
+  few clusters are over-full, which gives the same labels at a lower cost.
+- Assignment scores leave out `‖x‖²`, which no ranking needs; the objective
+  adds the batch's total `Σ‖x‖²` back.
+- A repair round masks the full clusters by an infinite norm. The reference
+  also has a variant that copies the open centroids when most are full.
+- `cap_factor` must be at least 1, so that a point always has a cluster with
+  room.
+- The assignment search, the cluster sums and the EMA run on the backend of
+  the data; the cap, the bias and the revival decisions run on the host.
 
 ## 4. Public API
 
@@ -277,7 +287,8 @@ end
 ```
 
 - Implements `Clustering.assignments`, `counts`, `nclusters`, `wcounts`.
-- Array fields are generic so that a GPU run returns GPU arrays.
+- `centers` is generic, so a GPU run returns centroids on the GPU. Labels and
+  counts are host arrays: the closing handover works on them on the host.
 - `KmeansResult(r)` converts to Clustering.jl's type (copying to CPU, with
   per-point costs computed by one `assign`), for code that dispatches on it.
 - `KmeansResult` is not returned directly because its `assignments` field is
@@ -334,7 +345,7 @@ test/  benchmark/  docs/
 ```
 
 Dependencies: `Clustering`, `KernelAbstractions`, `LinearAlgebra`, `Random`.
-`AcceleratedKernels` is a candidate for backend-agnostic sorting (M4).
+No sorting package is needed: see section 6.
 Clustering.jl is a hard dependency, not an extension, because an extension
 cannot make `EmeansResult` a subtype of `ClusteringResult`.
 
@@ -350,8 +361,8 @@ runs on the host from `k`-sized copies, every 5 steps.
 |---|---|---|
 | Distances | `O(B·k·d)` | `mul!(G, Cᵀ, Xchunk)` through the backend's BLAS, chunked over points and centroids to bound `G` |
 | Top-1 / top-2 | `O(B·k)` | KA kernel, one work item per point: scan `‖c‖² − 2G`, keep best and runner-up, lowest index on ties, then add `‖x‖²` |
-| Cluster sums and counts | `O(B·d)` | Sort the batch's labels, then a KA kernel over `(cluster, dim)` summing its segment. Deterministic. On CPU, threads own label ranges, as faiss does |
-| Removal statistics | `O(B·d)` | KA kernel over the same sorted segments: `p = ⟨x − c, u⟩`, accumulate `p·(x − c)` and `d2 − d1` |
+| Cluster sums and counts | `O(B·d + B·k)` | KA kernel with one work item per cluster: it scans the block's labels and adds its own points, in order. Deterministic, no sort and no atomics. On CPU, threads own label ranges, as faiss does |
+| Removal statistics | `O(B·d)` | Same kernel: `p = ⟨x − c, u⟩`, accumulate `p·(x − c)` and `d2 − d1` |
 | EMA update, Oja normalisation | `O(k·d)` | Broadcasts or a small KA kernel |
 | Split application | `O(splits·d)` | Indexed broadcasts |
 | Row normalisation | `O(k·d)` | Broadcasts |
@@ -363,8 +374,9 @@ Notes:
   port should expect the same gap on NVIDIA hardware. A fused KA kernel that
   computes distances and the running minimum without materialising `G` is an
   M8 experiment, kept only if benchmarks favour it.
-- Atomics-based scatter-add is the fallback if sorting proves slower; it is
-  not deterministic, so the choice is recorded in the recipe.
+- The label scan costs `B·k` comparisons per block, about `1/d` of the
+  distance computation. A sort-based or atomics-based scatter-add is an M8
+  option if a GPU benchmark shows the scan to matter.
 - The CPU path is the KA CPU backend plus BLAS. A specialised threaded path
   for plain `Array`s is allowed where it is measurably faster.
 - State and statistics use the element type of `X` promoted to at least
@@ -379,7 +391,7 @@ Each milestone is one pull request with its tests.
 | # | Scope | Done when |
 |---|---|---|
 | M0 | CI (Julia 1.10 and latest), formatter, test skeleton, `Recipe` and `recipe.jl` | Recipe functions equal golden values exported from the Python for a grid of `(n, d, k, T)`, including fractional `T` and both batch laws |
-| M1 | CPU core: assignment, sums, EMA update, mass-based revival, closing mean without handover, `EmeansState` lifecycle, `emeans`, `assign`, `EmeansResult` | Lloyd-equivalence test passes; loss on synthetic blobs within tolerance of `Clustering.kmeans`; Clustering.jl accessors work |
+| M1 | CPU core: assignment, sums, axis statistics `U`, EMA update, mass-based revival (the default until M2), closing mean without handover, `EmeansState` lifecycle, `emeans`, `assign`, `EmeansResult` | Lloyd-equivalence test passes; loss on synthetic blobs within tolerance of `Clustering.kmeans`; Clustering.jl accessors work |
 | M2 | Cost-based revival: top-2 assignment, `R`/`U`/axes, pairing rule, Gaussian half-mean splits; becomes the default | Unit tests per rule of 3.5; no empty clusters on a dataset built to produce them; loss not worse than M1 |
 | M3 | Closing handover and twin reassignment | Hand-built scenarios for each handover case; final counts sum to the pass's rows; returned centroids equal the means of returned labels |
 | M4 | KA backend: kernels of section 6, generic over array type | Full test suite passes on JLArrays in CI and on CUDA manually; CPU results match the M1–M3 path within floating-point tolerance |
@@ -388,14 +400,49 @@ Each milestone is one pull request with its tests.
 | M7 | Documentation (Documenter), benchmarks against `Clustering.kmeans` and the Python, registration in General | Benchmark report in the repo; docs build in CI |
 | M8 | Optional: Float16 operands, fused assignment kernel, Metal/AMDGPU/oneAPI validation, multi-GPU | Each kept only with a benchmark showing a gain |
 
+Status: M0 to M7 are implemented. Open items from them:
+
+- M4: the kernels have not been run on a real GPU.
+- M8 was evaluated and nothing from it was kept; see "M8 outcome" below.
+- M7: the package is prepared for registration (metadata, compat bounds, Aqua
+  checks, TagBot) but not registered; the version is still `0.1.0-DEV`. The
+  documentation is built in CI and not published.
+
 M1 to M3 are the algorithm and can be reviewed against the Python line by
 line. M4 changes no behaviour, so M1–M3 tests are its regression suite.
+
+### M8 outcome
+
+M8 keeps an item only with a benchmark showing a gain. The two items that can
+run without a GPU were measured on the CPU backend (4 cores, one batch of `m`
+points, best of 3) and were not kept. The code of the experiment is not in the
+repository.
+
+| `d`, `k`, `m` | Product + search (current) | Fused kernel | `Float32` product | `Float16` product |
+|:--|--:|--:|--:|--:|
+| 64, 1024, 16384 | 16 ms | 108 ms | 9 ms | 565 ms |
+| 128, 4096, 8192 | 54 ms | 494 ms | 17 ms | 2617 ms |
+| 16, 256, 16384 | 3.4 ms | 5.8 ms | 1.9 ms | 27 ms |
+
+- **Fused assignment kernel** (one kernel computing the inner products and
+  the nearest centroid, without the `k × chunk` buffer): same labels, 1.7 to
+  9 times slower on the CPU than the BLAS product followed by the search
+  kernel. Not kept. It saves memory on a device and could still pay there;
+  that needs a GPU to decide.
+- **Float16 operands**: on the CPU a half-precision product falls back to
+  generic code, 14 to 150 times slower than BLAS. Not kept. The gain the
+  reference reports is on GPUs with half-precision matrix products.
+- **Metal, AMDGPU, oneAPI and CUDA validation**, **multi-GPU**: not
+  attempted. No GPU was available where this work was done.
+
+Whoever has a GPU should first run the test suite and `benchmark/run.jl` with
+a device array, then revisit the two rejected items there.
 
 ## 8. Validation
 
 - **Golden values.** A small Python script (kept under `test/reference/`)
-  dumps recipe outputs and the schedule to JSON; the Julia tests compare
-  exactly for integers and to 1 ulp for floats.
+  dumps recipe outputs and the schedule to a TSV file; the Julia tests compare
+  exactly for integers and to a relative tolerance of 1e-12 for floats.
 - **Deterministic unit tests.** EMA update against the closed form; split
   geometry; candidate and donor ordering; epoch-row arithmetic; tie-breaking.
 - **Lloyd equivalence.** `batch_size = n`, `alpha0 = 1`, revival off, one
@@ -425,8 +472,8 @@ Settled at plan review:
 
 Still open:
 
-1. **GPU sort dependency.** AcceleratedKernels.jl versus a per-backend sort
-   through package extensions. Decided in M4 by benchmark.
+1. **Performance on real GPUs.** M4 was validated on the CPU and on JLArrays
+   only. Timings and tuning on CUDA, Metal and AMDGPU are pending.
 2. **Upstreaming.** Whether to propose `emeans` to Clustering.jl once stable,
    or keep a separate package. A separate package is assumed here because of
    the KA dependency.
