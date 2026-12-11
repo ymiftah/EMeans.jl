@@ -342,9 +342,9 @@ function accumulate_points!(
         ),
     )
     if st.pending == 0
-        fill!(st.batch_sums, 0)
-        fill!(st.batch_counts, 0)
-        fill!(batch_counts_host(st.workspace, st.batch_counts), 0)
+        if st.workspace isa KernelWorkspace
+            fill!(st.workspace.host_batch_counts, 0)
+        end
         st.batch_objective = 0.0
         # Spherical scores are −2⟨x, c⟩: no centroid norm.
         st.spherical || column_norms!(st.center_norms, st.centers)
