@@ -35,9 +35,29 @@ Measured on a 4-core CPU (Julia 1.10, 4 threads, `Float32` synthetic Gaussian mi
 | `mix-d64` | faiss `NumpyEmeansBalanced` | 6.62 | 1.50e7 | 0.012 |
 | `mix-d64` | `emeans` (`:quality`, 5 passes) | 1.56 | 1.45e7 | 0.404 |
 
+## GPU (CUDA)
+
+Measured on an AMD Ryzen 9 5900HS (8 threads) vs. NVIDIA GeForce RTX 3060 Laptop GPU (`Float32`, Julia 1.13, `CUDA.jl` 6.6):
+
+| Dataset | Method | CPU (s) | CUDA (s) | Speed-up |
+|:--|:--|--:|--:|--:|
+| `mix-d32` (500k, 32, 256) | `emeans` (`:throughput`, 5 passes) | 0.907 | 0.084 | 10.8× |
+| `mix-d32` | `emeans` (`:quality`, 5 passes) | 0.497 | 0.170 | 2.9× |
+| `mix-d32` | `emeans_balanced` (25 passes) | 3.521 | 0.522 | 6.7× |
+| `mix-d32` | `assign` | 0.160 | 0.006 | 26.7× |
+| `mix-d64` (200k, 64, 1,024) | `emeans` (`:throughput`, 5 passes) | 1.516 | 0.075 | 20.2× |
+| `mix-d64` | `emeans` (`:quality`, 5 passes) | 0.764 | 0.235 | 3.3× |
+| `mix-d64` | `emeans_balanced` (25 passes) | 4.804 | 0.621 | 7.7× |
+| `mix-d64` | `assign` | 0.235 | 0.009 | 26.1× |
+| `mix-d128` (100k, 128, 4,096) | `emeans` (`:throughput`, 5 passes) | 3.049 | 0.195 | 15.6× |
+| `mix-d128` | `emeans` (`:quality`, 5 passes) | 2.799 | 0.583 | 4.8× |
+| `mix-d128` | `emeans_balanced` (25 passes) | 14.561 | 1.672 | 8.7× |
+| `mix-d128` | `assign` | 0.574 | 0.024 | 23.9× |
+
 ## Reproducing
 
 ```bash
 julia --project=benchmark -t 4 benchmark/run.jl benchmark/results
 python benchmark/reference.py benchmark/results
+julia --project=benchmark/gpu -t 8 benchmark/gpu/run.jl benchmark/results CUDA
 ```

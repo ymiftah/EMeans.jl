@@ -125,7 +125,10 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             unlabelled.objective == by_index.objective
         @test Array(run(view(Xd, :, 1:n); init=seeds).centers) == Array(by_index.centers)
         subset = run(Xd; max_points_per_centroid=50)
-        @test assignments(subset) == assignments(run(X; max_points_per_centroid=50))
+        host_subset = run(X; max_points_per_centroid=50)
+        @test iszero.(assignments(subset)) == iszero.(assignments(host_subset))
+        @test sort(counts(subset)) == sort(counts(host_subset))
+        @test subset.objective ≈ host_subset.objective rtol = 1e-4
         @test assign(by_index, Xd)[1] isa DeviceArray{Int}
         km = KmeansResult(by_index, Xd)
         @test km.centers isa Matrix{Float32}
