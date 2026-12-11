@@ -4,12 +4,12 @@ A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/co
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-**Status: early development.** Milestones M1–M5 of
+**Status: early development.** Milestones M1–M6 of
 [`docs/PLAN.md`](docs/PLAN.md) are done: training, assignment, cost-based and
-mass-based cluster revival, spherical mode, the caller-driven batch loop, and
-a KernelAbstractions.jl path for GPU arrays. The GPU path is tested on the CPU
-and with JLArrays only; it has not been run on a real GPU yet. Balanced
-e-means is not implemented yet.
+mass-based cluster revival, spherical mode, balanced e-means, the
+caller-driven batch loop, and a KernelAbstractions.jl path for GPU arrays. The
+GPU path is tested on the CPU and with JLArrays only; it has not been run on a
+real GPU yet.
 
 ```julia
 using EMeans
@@ -27,6 +27,14 @@ On a GPU, pass a GPU array; the model and the centroids stay on the device:
 using CUDA
 r = emeans(CuArray(X), 500)
 r.centers                             # a CuArray
+```
+
+For clusters of nearly equal size, use balanced e-means:
+
+```julia
+r = emeans_balanced(X, 500)           # 25 passes by default
+extrema(counts(r))                    # both close to 200_000 / 500
+labels, distances = assign(r, X)      # routed with the learned bias
 ```
 
 Goals:

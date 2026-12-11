@@ -10,4 +10,5 @@ using Test
     include("test_emeans.jl")
     include("test_backends.jl")
     include("test_spherical.jl")
+    include("test_balanced.jl")
 end

@@ -226,9 +226,19 @@ One bias `b_j` per cluster; assignment minimises `‖x − c_j‖² − b_j`.
   first.
 - **Statistics** use the capped labels and unbiased distances.
 
-M6 starts with a line-by-line reading of `e_means_balanced_numpy.py` and
-`balanced_recipe.py` to pin the cap schedule and the lazy runner-up search
-before any code is written.
+As implemented (M6), with these differences from the reference:
+
+- The second choice is searched for every point whenever the cap is active.
+  The reference searches it only for the points of over-full clusters when
+  few clusters are over-full, which gives the same labels at a lower cost.
+- Assignment scores leave out `‖x‖²`, which no ranking needs; the objective
+  adds the batch's total `Σ‖x‖²` back.
+- A repair round masks the full clusters by an infinite norm. The reference
+  also has a variant that copies the open centroids when most are full.
+- `cap_factor` must be at least 1, so that a point always has a cluster with
+  room.
+- The assignment search, the cluster sums and the EMA run on the backend of
+  the data; the cap, the bias and the revival decisions run on the host.
 
 ## 4. Public API
 

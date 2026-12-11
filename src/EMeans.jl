@@ -27,6 +27,8 @@ using Clustering:
 export emeans, assign, EmeansResult, EpochStats
 export EmeansState, BatchStats, begin!, update!, step!, end_epoch!, finalize!
 export Recipe, scheduled_alpha
+export emeans_balanced, BalancedEmeansResult, BalancedEmeansState, BalancedRecipe
+export BalancedEpochStats, CapStats
 # Re-exported from Clustering.jl.
 export assignments, counts, nclusters, wcounts, KmeansResult
 
@@ -44,5 +46,10 @@ include("revival.jl")
 include("closing.jl")
 include("result.jl")
 include("train.jl")
+include("balanced/recipe.jl")
+include("balanced/cap.jl")
+include("balanced/revival.jl")
+include("balanced/state.jl")
+include("balanced/train.jl")
 
 end # module
