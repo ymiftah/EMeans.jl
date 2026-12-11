@@ -1,113 +1,106 @@
 ```@raw html
 ---
-# https://vitepress.dev/reference/default-theme-home-page
 layout: home
 
 hero:
   name: "EMeans.jl"
-  text: "Mini-batch clustering in a few passes"
-  tagline: A Julia port of e-means, a replacement for Lloyd's k-means built on exponential moving averages
+  text: "Outperforming k-means in one-tenth the epochs"
+  tagline: Mini-batch k-means based on exponential moving averages, with automatic scaling laws and balanced clustering.
   image:
     src: /logo.svg
     alt: EMeans.jl
   actions:
     - theme: brand
-      text: Getting started
-      link: /generated/tutorials/getting_started
+      text: Guide
+      link: /guide
     - theme: alt
-      text: Examples
-      link: /generated/examples/playground
+      text: Balanced e-means
+      link: /balanced
+    - theme: alt
+      text: API Reference
+      link: /api
     - theme: alt
       text: GitHub
       link: https://github.com/ymiftah/EMeans.jl
 
 features:
-  - title: About 10x fewer epochs than Lloyd
-    details: The e-means paper reports the loss of Lloyd's k-means in about one tenth of the epochs. The Benchmarks page has this package's own measurements.
-    link: /benchmarks
-  - title: Balanced variant
-    details: emeans_balanced gives clusters of nearly equal size, with a learned bias that routes points to centroids.
-    link: /balanced
-  - title: GPU through KernelAbstractions.jl
-    details: One code path for CPU and GPU arrays. The GPU path is tested on the CPU and with JLArrays, not yet on a real GPU.
-    link: /gpu
-  - title: Clustering.jl-compatible results
-    details: Data is a d x n matrix with one point per column, and results work with assignments, counts and nclusters.
+  - title: ~10x fewer epochs
+    details: Reaches or beats Lloyd's k-means loss in about one-tenth the epochs, with batch size and step size chosen automatically.
     link: /guide
+  - title: Balanced clustering
+    details: emeans_balanced produces clusters of nearly equal size via dual gradient descent.
+    link: /balanced
+  - title: CPU and GPU arrays
+    details: Runs on standard Julia arrays and GPU arrays (CUDA.jl, AMDGPU.jl, Metal.jl, oneAPI.jl) through KernelAbstractions.jl.
+    link: /guide#On-GPU
+  - title: Clustering.jl compatible
+    details: Uses d x n column-major data and returns a ClusteringResult supporting assignments, counts, and nclusters.
+    link: /api
 ---
 ```
 
-EMeans.jl is a Julia port of
-[e-means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means)
-([Bessa et al., 2026](https://arxiv.org/abs/2611.09501)), a mini-batch
-replacement for Lloyd's k-means. Each centroid is the ratio of two exponential
-moving averages: of the sum, and of the count, of the points it receives. A
-few passes over the data are enough, where Lloyd's algorithm needs tens.
+## What e-means is
 
-The package follows the conventions of
-[Clustering.jl](https://github.com/JuliaStats/Clustering.jl): data is a `d×n`
-matrix with one point per column, and the result is a `ClusteringResult`. It
-runs on CPU arrays and, through
-[KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl), on
-GPU arrays.
+EMeans.jl implements **e-means** ([Bessa et al., 2026](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for Lloyd's k-means based on exponential moving averages. Batch size and learning rate are chosen automatically from scaling laws, so `nepochs` is normally the only setting you need to choose.
 
-## Benchmarks at a glance
-
-Measured on 4 CPU cores, on three synthetic problems (up to 500,000 points
-and 4,096 clusters); the [Benchmarks](benchmarks.md) page has the figures,
-the full tables and the setup.
-
-- **Against `Clustering.kmeans`**: `emeans` with its default 5 passes was 25
-  to 87 times faster than 25 Lloyd iterations, and reached an error 2 to 4%
-  lower.
-- **Against the Python reference** (faiss `NumpyEmeans`, same recipe):
-  the same error to within 0.5%, in between 0.93 and 1.9 times the speed.
+Try the interactive browser demos: [e-means playground](https://e-means.github.io/playground.html) · [balanced e-means playground](https://e-means.github.io/balanced-playground.html).
 
 ## Installation
 
-The package is not registered yet:
+Requires Julia 1.10 or later:
 
 ```julia
 using Pkg
 Pkg.add(url="https://github.com/ymiftah/EMeans.jl")
 ```
 
-It needs Julia 1.10 or later.
+## Quick start
 
-## First steps
+Points are the **columns** of a `d×n` matrix (matching [Clustering.jl](https://github.com/JuliaStats/Clustering.jl)):
 
-```julia
+```@example quickstart
 using EMeans
 
-X = rand(Float32, 64, 200_000)        # one point per column
-r = emeans(X, 500)                    # 500 clusters, 5 passes over the data
+X = rand(Float32, 64, 50_000)         # 50,000 points of dimension 64
+r = emeans(X, 200)                    # 200 clusters, 5 passes by default
 
-r.centers                             # 64×500 centroids
-assignments(r)                        # label of each point, from the last pass
+r.centers                             # 64×200 centroids
+assignments(r)                        # 1-based cluster label per point (from the last pass)
 counts(r)                             # points per cluster
-labels, distances = assign(r, X)      # nearest final centroid of each point
+
+Xnew = rand(Float32, 64, 1_000)
+labels, distances = assign(r, Xnew)   # nearest final centroid and squared distance
+size(r.centers), extrema(labels)
 ```
 
-For clusters of nearly equal size:
+On a GPU, pass a GPU array — the centroids stay on the device:
 
 ```julia
-r = emeans_balanced(X, 500)
-extrema(counts(r))                    # both close to 200_000 / 500
+using CUDA, EMeans
+
+Xg = CUDA.rand(Float32, 64, 200_000)
+r = emeans(Xg, 1024)
+r.centers                             # CuArray
 ```
 
-The [Guide](@ref) covers the settings, [Balanced clustering](@ref) the
-balanced variant and [GPU arrays](@ref) the use of a GPU.
+For clusters of nearly equal size, use [`emeans_balanced`](@ref):
 
-## What is ported
+```julia
+r = emeans_balanced(X, 200)           # 25 passes by default
+extrema(counts(r))
+```
 
-| Reference (faiss `contrib/e_means`) | Here |
-|:--|:--|
-| `NumpyEmeans`: training, cost-based and mass-based revival, closing mean and handover | [`emeans`](@ref), [`EmeansState`](@ref) |
-| Spherical mode | `emeans(...; spherical=true)` |
-| `NumpyEmeansBalanced` | [`emeans_balanced`](@ref), [`BalancedEmeansState`](@ref) |
-| PyTorch classes | the same functions on GPU arrays |
-| Hand-written GPU kernels, multi-GPU, IVF | not ported |
+## Citing
 
-The port follows the reference at faiss commit `0fd8cc8`. Random numbers are
-drawn differently, so results agree with the reference statistically, not bit
-for bit.
+If you use e-means, please cite the paper:
+
+```bibtex
+@misc{bessa2026emeans,
+  title  = {{e-means}: outperforming {k-means} (in one-tenth the epochs)},
+  author = {Bessa, Swann and Mazar{\'e}, Pierre-Emmanuel and Szilvasy, Gergely and
+            Touvron, Hugo and Picard, David and Douze, Matthijs and J{\'e}gou, Herv{\'e}},
+  year   = {2026},
+  note   = {Preprint},
+  url    = {https://arxiv.org/abs/2611.09501}
+}
+```

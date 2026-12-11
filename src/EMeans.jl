@@ -1,11 +1,10 @@
 """
     EMeans
 
-Julia port of e-means (Bessa et al., 2026), a mini-batch replacement for
-Lloyd's k-means based on exponential moving averages.
+Julia implementation of e-means (Bessa et al., 2026), a mini-batch replacement
+for Lloyd's k-means based on exponential moving averages.
 
-The main entry point is [`emeans`](@ref). The implementation plan lives in
-`docs/PLAN.md`.
+Main entry points: [`emeans`](@ref), [`emeans_balanced`](@ref), and [`assign`](@ref).
 """
 module EMeans
 
