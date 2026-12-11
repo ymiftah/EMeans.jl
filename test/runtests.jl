@@ -1,8 +1,12 @@
+using Aqua
 using EMeans
 using Random
 using Test
 
 @testset "EMeans.jl" begin
+    @testset "Aqua" begin
+        Aqua.test_all(EMeans)
+    end
     include("test_recipe.jl")
     include("test_assign.jl")
     include("test_state.jl")
