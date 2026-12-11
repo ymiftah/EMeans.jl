@@ -18,16 +18,19 @@ function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
     decay = 1.0 - alpha
     st.objective += st.batch_objective
     st.axis_stats === nothing || update_axes!(st, alpha, decay)
-    removal, batch_removal = st.removal, st.batch_removal
-    if removal !== nothing && batch_removal !== nothing
-        # R_j ← γ R_j + alpha Σ (d2 − d1), for every cluster.
-        removal .= T(decay) .* removal .+ T(alpha) .* batch_removal
-        fill!(batch_removal, 0)
-    end
     st.pass_counts .+= batch_counts_host(st.workspace, st.batch_counts)
-    pass_sums = st.pass_sums
-    pass_sums === nothing || (pass_sums .+= st.batch_sums)
-    ema_update!(st.workspace, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)
+    ema_update!(
+        st.workspace,
+        st.centers,
+        st.usage,
+        st.batch_sums,
+        st.batch_counts,
+        alpha;
+        pass_sums=st.pass_sums,
+        removal=st.removal,
+        batch_removal=st.batch_removal,
+        zero_batch=true,
+    )
     return nothing
 end
 
@@ -37,27 +40,51 @@ function ema_update!(
     usage::Vector{T},
     sums::Matrix,
     counts::Vector,
-    alpha::Float64,
+    alpha::Float64;
+    pass_sums=nothing,
+    removal=nothing,
+    batch_removal=nothing,
+    zero_batch::Bool=false,
 ) where {T}
+    decay = T(1.0 - alpha)
+    a = T(alpha)
+    if removal !== nothing && batch_removal !== nothing
+        @inbounds @simd for j in eachindex(removal)
+            removal[j] = decay * removal[j] + a * batch_removal[j]
+            batch_removal[j] = zero(T)
+        end
+    end
     replace = alpha == 1
-    replace || (usage .*= T(1.0 - alpha))
+    replace || (usage .*= decay)
     @inbounds for j in eachindex(usage)
         count = counts[j]
-        count > 0 || continue
-        retained = replace ? zero(T) : usage[j]
-        added = T(alpha) * T(count)
-        mass = retained + added
-        weight = added / mass
-        if weight == 1
-            @simd for l in axes(centers, 1)
-                centers[l, j] = sums[l, j] / count
+        if count > 0
+            if pass_sums !== nothing
+                @simd for l in axes(centers, 1)
+                    pass_sums[l, j] += T(sums[l, j])
+                end
             end
-        else
-            @simd for l in axes(centers, 1)
-                centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
+            retained = replace ? zero(T) : usage[j]
+            added = a * T(count)
+            mass = retained + added
+            weight = added / mass
+            if weight == 1
+                @simd for l in axes(centers, 1)
+                    centers[l, j] = sums[l, j] / count
+                end
+            else
+                @simd for l in axes(centers, 1)
+                    centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
+                end
+            end
+            usage[j] = mass
+            if zero_batch
+                counts[j] = zero(eltype(counts))
+                @simd for l in axes(sums, 1)
+                    sums[l, j] = zero(eltype(sums))
+                end
             end
         end
-        usage[j] = mass
     end
     return nothing
 end

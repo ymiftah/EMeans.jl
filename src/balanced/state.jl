@@ -119,6 +119,7 @@ mutable struct BalancedEmeansState{
     start_time::Float64
     const stats::Vector{BalancedEpochStats}
     const cap_stats::CapStats
+    const cap_ws::CapWorkspace{T}
     const workspace::W
 end
 
@@ -186,6 +187,7 @@ function BalancedEmeansState(
         0.0,
         BalancedEpochStats[],
         CapStats(0, 0, 0, 0, 0),
+        CapWorkspace{T}(k, batch, chunk_length(workspace)),
         workspace,
     )
 end
@@ -324,9 +326,17 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     for first in 1:chunk:batch
         len = min(chunk, batch - first + 1)
         load_points!(ws, X, index, first, len)
-        assign_block!(ws, len, st.centers, st.center_norms; second=capping, raw=true)
+        assign_block!(
+            ws,
+            len,
+            st.centers,
+            st.center_norms;
+            second=capping,
+            raw=true,
+            need_objective=false,
+        )
         energy += rows_energy(ws, len)
-        copyto!(codes, first, labels_host(ws), 1, len)
+        copyto!(codes, first, ws.labels, 1, len)
         copyto!(score, first, ws.distances, 1, len)
         if capping
             copyto!(st.second, first, ws.second_labels, 1, len)
@@ -341,14 +351,12 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     @inbounds for i in 1:batch
         objective += Float64(score[i]) - (Float64(shift) - Float64(bias[codes[i]]))
     end
-    counts = label_counts(codes, k)
+    counts = label_counts!(st.cap_ws.counts, codes)
     if training
-        fill!(st.batch_sums, 0)
-        fill!(st.batch_counts, 0)
         for first in 1:chunk:batch
             len = min(chunk, batch - first + 1)
             loaded || load_points!(ws, X, index, first, len)
-            set_labels!(ws, codes, first, len)
+            set_labels_host!(ws, codes, first, len)
             accumulate_loaded!(
                 ws,
                 len,
@@ -368,7 +376,9 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     st.objective += objective
     st.pass_counts .+= counts
     if training
-        ema_update!(ws, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)
+        ema_update!(
+            ws, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha; zero_batch=true
+        )
     end
     st.step += 1
     st.epoch_points += batch
@@ -386,9 +396,11 @@ function cap_batch!(
 ) where {T}
     recipe = st.recipe
     k = recipe.k
+    cws = st.cap_ws
     codes, score, arrived = st.codes, st.score, st.arrived
-    margin = st.second_score .- score
-    moved = cap_first_pass!(codes, arrived, margin, st.second, cap, k)
+    margin = cws.margin
+    margin .= st.second_score .- score
+    moved = cap_first_pass!(codes, arrived, margin, st.second, cap, k, cws)
     @inbounds for i in eachindex(codes)
         arrived[i] && (score[i] = st.second_score[i])
     end
@@ -397,14 +409,14 @@ function cap_batch!(
     stats.moved += moved
     reused = false
     for _ in 1:(recipe.cap_rounds)
-        evicted = cap_round_evict!(st.full, codes, arrived, score, cap, k)
+        evicted = cap_round_evict!(st.full, codes, arrived, score, cap, k, cws)
         isempty(evicted) && break
         stats.rounds += 1
         stats.evicted += length(evicted)
         masked_search!(st, X, index, evicted)
         reused = true
     end
-    if recipe.cap_rounds > 0 && maximum(label_counts(codes, k)) > cap
+    if recipe.cap_rounds > 0 && maximum(label_counts!(cws.counts, codes)) > cap
         stats.left_over += 1
     end
     return reused
@@ -415,17 +427,18 @@ function masked_search!(
     st::BalancedEmeansState{T}, X::AbstractMatrix, index, positions::Vector{Int}
 ) where {T}
     ws = st.workspace
-    masked = ifelse.(st.full, T(Inf), st.host_norms)
+    cws = st.cap_ws
+    masked = cws.masked_norms
+    masked .= ifelse.(st.full, T(Inf), st.host_norms)
     copyto!(st.center_norms, masked)
     columns = view(index, positions)
     chunk = chunk_length(ws)
-    labels = Vector{Int}(undef, min(chunk, length(positions)))
-    scores = Vector{T}(undef, length(labels))
+    labels, scores = cws.tmp_labels, cws.tmp_scores
     for first in 1:chunk:length(positions)
         len = min(chunk, length(positions) - first + 1)
         load_points!(ws, X, columns, first, len)
-        assign_block!(ws, len, st.centers, st.center_norms; raw=true)
-        copyto!(labels, 1, labels_host(ws), 1, len)
+        assign_block!(ws, len, st.centers, st.center_norms; raw=true, need_objective=false)
+        copyto!(labels, 1, ws.labels, 1, len)
         copyto!(scores, 1, ws.distances, 1, len)
         @inbounds for i in 1:len
             p = positions[first + i - 1]

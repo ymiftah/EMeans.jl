@@ -51,12 +51,7 @@ end
 chunk_length(ws::AssignWorkspace) = size(ws.gram, 2)
 chunk_length(ws::AbstractWorkspace) = size(ws.gram, 1)
 
-"Squared norm of each column."
-function column_norms!(out::AbstractVector, A::AbstractMatrix)
-    out .= vec(sum(abs2, A; dims=1))
-    return out
-end
-
+"Squared norm of each column (host matrix specialization; generic GPU version in kernels.jl)."
 function column_norms!(out::Vector, A::Matrix)
     @inbounds for j in axes(A, 2)
         s = zero(eltype(out))
@@ -109,6 +104,11 @@ batch_counts_host(::AssignWorkspace, batch_counts) = batch_counts
 "Overwrite the labels of the first `len` points of the workspace."
 function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, len::Integer)
     copyto!(ws.labels, 1, labels, 1, len)
+    return nothing
+end
+
+function set_labels_host!(ws::AssignWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
+    copyto!(ws.labels, 1, labels, first, len)
     return nothing
 end
 

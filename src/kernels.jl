@@ -24,7 +24,6 @@ struct KernelWorkspace{
     # wants, the grouping and the objective (see `assign_block!`).
     host_labels::Vector{Int}    # chunk + 1: the last slot carries the objective
     host_objective::Vector{Float64}
-    block_sum::M            # 1 × 1
     host_batch_counts::Vector{Float64}
     # Grouping of the block by label, for `accumulate_loaded!`.
     host_order::Vector{Int32}
@@ -69,7 +68,6 @@ function KernelWorkspace{T}(
         Vector{Int32}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : chunk + 1),
         zeros(1),
-        KA.zeros(backend, T, 1, 1),
         zeros(minimal ? 0 : k),
         Vector{Int32}(undef, minimal ? 0 : chunk),
         Vector{Int32}(undef, minimal ? 0 : k + 1),
@@ -89,6 +87,52 @@ to_backend(::KA.CPU, host::Array) = host
 "A host `Array` with the contents of `x`; `x` itself when it already is one."
 host_array(x::Array) = x
 host_array(x::AbstractArray) = Array(x)
+
+@kernel function colnorms_kernel!(out, @Const(A))
+    tid = @index(Local, Linear)
+    j = @index(Group, Linear)
+    B = @groupsize()[1]
+    T = eltype(out)
+    smem = @localmem eltype(out) (@groupsize()[1],)
+    @inbounds begin
+        d = size(A, 1)
+        s = zero(T)
+        l = tid
+        while l <= d
+            s += abs2(A[l, j])
+            l += B
+        end
+        smem[tid] = s
+        @synchronize()
+        stride = B >> 1
+        while stride > 0
+            if tid <= stride
+                smem[tid] += smem[tid + stride]
+            end
+            @synchronize()
+            stride >>= 1
+        end
+        if tid == 1
+            out[j] = smem[1]
+        end
+    end
+end
+
+function column_norms!(out::AbstractVector, A::AbstractMatrix)
+    backend = KA.get_backend(A)
+    d, k = size(A)
+    if d <= 32
+        colnorms_kernel!(backend, 32)(out, A; ndrange=(32 * k,))
+    elseif d <= 64
+        colnorms_kernel!(backend, 64)(out, A; ndrange=(64 * k,))
+    elseif d <= 128
+        colnorms_kernel!(backend, 128)(out, A; ndrange=(128 * k,))
+    else
+        colnorms_kernel!(backend, 256)(out, A; ndrange=(256 * k,))
+    end
+    backend isa KA.CPU && KA.synchronize(backend)
+    return out
+end
 
 @kernel function gather_kernel!(rows, @Const(X), @Const(index))
     l, i = @index(Global, NTuple)
@@ -239,8 +283,32 @@ float_bits(x::Float64) = reinterpret(Int, x)
 bits_float(::Type{Float32}, b::Int) = reinterpret(Float32, Int32(b))
 bits_float(::Type{Float64}, b::Int) = reinterpret(Float64, b)
 
-@kernel function objective_kernel!(labels, @Const(block_sum), m::Int)
-    @inbounds labels[m + 1] = float_bits(block_sum[1])
+@kernel function block_objective_kernel!(labels, @Const(distances), m::Int)
+    tid = @index(Local, Linear)
+    B = @groupsize()[1]
+    T = eltype(distances)
+    smem = @localmem eltype(distances) (@groupsize()[1],)
+    @inbounds begin
+        s = zero(T)
+        i = tid
+        while i <= m
+            s += distances[i]
+            i += B
+        end
+        smem[tid] = s
+        @synchronize()
+        stride = B >> 1
+        while stride > 0
+            if tid <= stride
+                smem[tid] += smem[tid + stride]
+            end
+            @synchronize()
+            stride >>= 1
+        end
+        if tid == 1
+            labels[m + 1] = float_bits(smem[1])
+        end
+    end
 end
 
 function assign_block!(
@@ -314,8 +382,9 @@ function assign_block!(
         end
     end
     if need_objective
-        sum!(ws.block_sum, reshape(view(ws.distances, 1:m), 1, m))
-        objective_kernel!(ws.backend)(ws.labels, ws.block_sum, Int(m); ndrange=1)
+        block_objective_kernel!(ws.backend, 256)(
+            ws.labels, ws.distances, Int(m); ndrange=(256,)
+        )
         sync_host(ws)
         # The only readback of the block: it waits for the kernels above.
         copyto!(ws.host_labels, 1, ws.labels, 1, m + 1)
@@ -342,6 +411,12 @@ end
 function set_labels!(ws::KernelWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
     copyto!(ws.host_labels, 1, labels, first, len)
     copyto!(ws.labels, 1, ws.host_labels, 1, len)
+    return nothing
+end
+
+"Update host labels only (sufficient for `accumulate_loaded!` when `axis_sums === nothing`)."
+function set_labels_host!(ws::KernelWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
+    copyto!(ws.host_labels, 1, labels, first, len)
     return nothing
 end
 
@@ -474,30 +549,54 @@ function accumulate_loaded!(
 end
 
 @kernel function ema_centers_kernel!(
-    centers, @Const(usage), @Const(sums), @Const(counts), alpha, decay, ::Val{REPLACE}
-) where {REPLACE}
+    centers,
+    @Const(usage),
+    sums,
+    @Const(counts),
+    pass_sums,
+    alpha,
+    decay,
+    ::Val{REPLACE},
+    ::Val{ZERO_BATCH},
+) where {REPLACE,ZERO_BATCH}
     l, j = @index(Global, NTuple)
     @inbounds begin
         count = counts[j]
         if count > 0
             T = eltype(centers)
+            s = sums[l, j]
+            if pass_sums !== nothing
+                pass_sums[l, j] += T(s)
+            end
             retained = REPLACE ? zero(T) : usage[j] * decay
             added = alpha * T(count)
             mass = retained + added
             weight = added / mass
-            mean_val = T(sums[l, j] / count)
+            mean_val = T(s / count)
             if weight == 1
                 centers[l, j] = mean_val
             else
                 centers[l, j] += weight * (mean_val - centers[l, j])
             end
+            if ZERO_BATCH
+                sums[l, j] = zero(eltype(sums))
+            end
+        elseif ZERO_BATCH
+            sums[l, j] = zero(eltype(sums))
         end
     end
 end
 
 @kernel function ema_usage_kernel!(
-    usage, @Const(counts), alpha, decay, ::Val{REPLACE}
-) where {REPLACE}
+    usage,
+    counts,
+    removal,
+    batch_removal,
+    alpha,
+    decay,
+    ::Val{REPLACE},
+    ::Val{ZERO_BATCH},
+) where {REPLACE,ZERO_BATCH}
     j = @index(Global, Linear)
     @inbounds begin
         T = eltype(usage)
@@ -505,28 +604,132 @@ end
         if count > 0
             retained = REPLACE ? zero(T) : usage[j] * decay
             usage[j] = retained + alpha * T(count)
+            if ZERO_BATCH
+                counts[j] = zero(eltype(counts))
+            end
         elseif !REPLACE
             usage[j] *= decay
+        end
+        if removal !== nothing && batch_removal !== nothing
+            removal[j] = decay * removal[j] + alpha * batch_removal[j]
+            batch_removal[j] = zero(T)
         end
     end
 end
 
 function ema_update!(
-    ws::KernelWorkspace{T}, centers, usage, sums, counts, alpha::Float64
+    ws::KernelWorkspace{T},
+    centers,
+    usage,
+    sums,
+    counts,
+    alpha::Float64;
+    pass_sums=nothing,
+    removal=nothing,
+    batch_removal=nothing,
+    zero_batch::Bool=false,
 ) where {T}
     a, d = T(alpha), T(1.0 - alpha)
     if alpha == 1
-        ema_centers_kernel!(ws.backend)(
-            centers, usage, sums, counts, a, d, Val(true); ndrange=size(centers)
-        )
-        ema_usage_kernel!(ws.backend)(usage, counts, a, d, Val(true); ndrange=length(usage))
+        if zero_batch
+            ema_centers_kernel!(ws.backend)(
+                centers,
+                usage,
+                sums,
+                counts,
+                pass_sums,
+                a,
+                d,
+                Val(true),
+                Val(true);
+                ndrange=size(centers),
+            )
+            ema_usage_kernel!(ws.backend)(
+                usage,
+                counts,
+                removal,
+                batch_removal,
+                a,
+                d,
+                Val(true),
+                Val(true);
+                ndrange=length(usage),
+            )
+        else
+            ema_centers_kernel!(ws.backend)(
+                centers,
+                usage,
+                sums,
+                counts,
+                pass_sums,
+                a,
+                d,
+                Val(true),
+                Val(false);
+                ndrange=size(centers),
+            )
+            ema_usage_kernel!(ws.backend)(
+                usage,
+                counts,
+                removal,
+                batch_removal,
+                a,
+                d,
+                Val(true),
+                Val(false);
+                ndrange=length(usage),
+            )
+        end
     else
-        ema_centers_kernel!(ws.backend)(
-            centers, usage, sums, counts, a, d, Val(false); ndrange=size(centers)
-        )
-        ema_usage_kernel!(ws.backend)(
-            usage, counts, a, d, Val(false); ndrange=length(usage)
-        )
+        if zero_batch
+            ema_centers_kernel!(ws.backend)(
+                centers,
+                usage,
+                sums,
+                counts,
+                pass_sums,
+                a,
+                d,
+                Val(false),
+                Val(true);
+                ndrange=size(centers),
+            )
+            ema_usage_kernel!(ws.backend)(
+                usage,
+                counts,
+                removal,
+                batch_removal,
+                a,
+                d,
+                Val(false),
+                Val(true);
+                ndrange=length(usage),
+            )
+        else
+            ema_centers_kernel!(ws.backend)(
+                centers,
+                usage,
+                sums,
+                counts,
+                pass_sums,
+                a,
+                d,
+                Val(false),
+                Val(false);
+                ndrange=size(centers),
+            )
+            ema_usage_kernel!(ws.backend)(
+                usage,
+                counts,
+                removal,
+                batch_removal,
+                a,
+                d,
+                Val(false),
+                Val(false);
+                ndrange=length(usage),
+            )
+        end
     end
     sync_host(ws)
     return nothing
