@@ -9,8 +9,11 @@ const CENTROID_BLOCK = 4096
 "Default budget, in elements, of the inner-product buffer."
 const GRAM_BUDGET = 2^24
 
-"Scratch memory for assigning blocks of at most `chunk` points."
-struct AssignWorkspace{T<:AbstractFloat}
+"Scratch memory for assigning blocks of points."
+abstract type AbstractWorkspace{T<:AbstractFloat} end
+
+"Workspace of the threaded host code, for blocks of at most `chunk` points."
+struct AssignWorkspace{T<:AbstractFloat} <: AbstractWorkspace{T}
     rows::Matrix{T}        # d × chunk: the points of the block
     gram::Matrix{T}        # centroid_block × chunk: inner products
     distances::Vector{T}
@@ -24,10 +27,11 @@ function AssignWorkspace{T}(
     k::Integer,
     chunk_size::Union{Nothing,Integer}=nothing;
     centroid_block::Integer=CENTROID_BLOCK,
+    max_points::Integer=typemax(Int),
 ) where {T}
     block = min(Int(k), Int(centroid_block))
     chunk = if chunk_size === nothing
-        clamp(GRAM_BUDGET ÷ block, 1024, 65536)
+        min(clamp(GRAM_BUDGET ÷ block, 1024, 65536), max(Int(max_points), 1))
     else
         chunk_size >= 1 ||
             throw(ArgumentError("chunk_size must be positive, got $chunk_size"))
@@ -43,10 +47,15 @@ function AssignWorkspace{T}(
     )
 end
 
-chunk_length(ws::AssignWorkspace) = size(ws.rows, 2)
+chunk_length(ws::AbstractWorkspace) = size(ws.rows, 2)
 
 "Squared norm of each column."
 function column_norms!(out::AbstractVector, A::AbstractMatrix)
+    out .= vec(sum(abs2, A; dims=1))
+    return out
+end
+
+function column_norms!(out::Vector, A::Matrix)
     @inbounds for j in axes(A, 2)
         s = zero(eltype(out))
         @simd for l in axes(A, 1)
@@ -57,16 +66,39 @@ function column_norms!(out::AbstractVector, A::AbstractMatrix)
     return out
 end
 
-"Copy the columns `index` of `X` into the leading columns of `rows`."
-function gather_columns!(rows::Matrix{T}, X::AbstractMatrix, index) where {T}
+"Copy the columns `index[first:first+len-1]` of `X` into the workspace."
+function load_points!(
+    ws::AssignWorkspace, X::AbstractMatrix, index, first::Integer, len::Integer
+)
+    rows = ws.rows
     d = size(rows, 1)
-    Threads.@threads for i in eachindex(index)
-        col = index[i]
+    Threads.@threads for i in 1:len
+        col = index[first + i - 1]
         @inbounds @simd for l in 1:d
             rows[l, i] = X[l, col]
         end
     end
-    return rows
+    return nothing
+end
+
+function throw_no_nearest()
+    return throw(
+        ArgumentError(
+            "some points have no nearest centroid: the data or the centroids " *
+            "contain NaN or infinite values",
+        ),
+    )
+end
+
+"Sum of the distances of the first `len` points of the workspace."
+function block_objective(ws::AssignWorkspace, len::Integer)
+    return sum(Float64, view(ws.distances, 1:len))
+end
+
+"Overwrite the labels of the first `len` points of the workspace."
+function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, len::Integer)
+    copyto!(ws.labels, 1, labels, 1, len)
+    return nothing
 end
 
 """
@@ -153,18 +185,31 @@ function assign_block!(
             second && (next[i] = max(next[i] + xnorm, zero(T)))
         end
     end
-    any(iszero, view(labels, 1:m)) && throw(
-        ArgumentError(
-            "some points have no nearest centroid: the data or the centroids " *
-            "contain NaN or infinite values",
-        ),
-    )
+    any(iszero, view(labels, 1:m)) && throw_no_nearest()
     return nothing
 end
 
 "Float type of the model for data of element type `S`: Float64 stays, others become Float32."
 state_eltype(::Type{Float64}) = Float64
 state_eltype(::Type) = Float32
+
+"The workspace for `backend`: threaded host code on the CPU unless `kernels`."
+function make_workspace(
+    ::Type{T}, backend, kernels::Bool, d, k, chunk_size; max_points=typemax(Int)
+) where {T}
+    if backend isa KA.CPU && !kernels
+        return AssignWorkspace{T}(d, k, chunk_size; max_points)
+    end
+    return KernelWorkspace{T}(backend, d, k, chunk_size; max_points)
+end
+
+"`centers` as a `T` matrix on `backend`."
+function centers_on(backend, ::Type{T}, centers::AbstractMatrix) where {T}
+    if KA.get_backend(centers) == backend
+        return eltype(centers) === T ? centers : T.(centers)
+    end
+    return to_backend(backend, convert(Matrix{T}, host_array(centers)))
+end
 
 """
     assign(centers, X; chunk_size=nothing) -> (labels, distances)
@@ -173,6 +218,9 @@ Assign each column of `X` to its nearest column of `centers`. Returns the
 1-based labels and the squared Euclidean distances. Equal distances go to the
 lowest label.
 
+The computation runs where `X` lives: both outputs are arrays on the backend
+of `X` (plain `Vector`s for a CPU matrix).
+
 `chunk_size` is the number of points processed at once. It changes memory use
 and speed, not the result.
 """
@@ -180,22 +228,24 @@ function assign(
     centers::AbstractMatrix{<:Real},
     X::AbstractMatrix{<:Real};
     chunk_size::Union{Nothing,Integer}=nothing,
+    kernels::Bool=false,
 )
     d, k = size(centers)
     size(X, 1) == d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), the centroids have $d"))
     k >= 1 || throw(ArgumentError("there are no centroids"))
     T = state_eltype(promote_type(eltype(centers), eltype(X)))
-    C = convert(Matrix{T}, centers)
+    backend = KA.get_backend(X)
+    C = centers_on(backend, T, centers)
     n = size(X, 2)
-    labels = Vector{Int}(undef, n)
-    distances = Vector{T}(undef, n)
-    ws = AssignWorkspace{T}(d, k, chunk_size)
-    cnorm = column_norms!(Vector{T}(undef, k), C)
+    labels = KA.zeros(backend, Int, n)
+    distances = KA.zeros(backend, T, n)
+    ws = make_workspace(T, backend, kernels, d, k, chunk_size; max_points=n)
+    cnorm = column_norms!(KA.zeros(backend, T, k), C)
     chunk = chunk_length(ws)
     for first in 1:chunk:n
         m = min(chunk, n - first + 1)
-        gather_columns!(ws.rows, X, first:(first + m - 1))
+        load_points!(ws, X, 1:n, first, m)
         assign_block!(ws, m, C, cnorm)
         copyto!(labels, first, ws.labels, 1, m)
         copyto!(distances, first, ws.distances, 1, m)

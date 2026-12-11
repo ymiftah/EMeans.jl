@@ -58,33 +58,49 @@ the last call to `update!`. The caller loads and shuffles the points.
   [`emeans`](@ref).
 - `chunk_size`: points assigned at once; affects memory and speed only.
 - `eltype`: float type of the model, `Float32` (default) or `Float64`.
+- `backend`: the KernelAbstractions.jl backend holding the model, by default
+  the CPU. Batches must live on the same backend; use
+  `KernelAbstractions.get_backend(X)` for the backend of an array.
+- `kernels`: run the KernelAbstractions.jl kernels on the CPU too, in place of
+  the threaded host code. For testing.
 - `rng`: random number generator for revivals.
 """
-mutable struct EmeansState{T<:AbstractFloat,A<:AbstractFloat,R<:AbstractRNG}
+mutable struct EmeansState{
+    T<:AbstractFloat,
+    A<:AbstractFloat,
+    R<:AbstractRNG,
+    B,
+    M<:AbstractMatrix{T},
+    V<:AbstractVector{T},
+    MA<:AbstractMatrix{A},
+    VA<:AbstractVector{A},
+    W<:AbstractWorkspace{T},
+}
     const recipe::Recipe
     const revival::Symbol                # :cost, :mass or :none
     const unused_threshold::Float64      # mass rule only
     const rng::R
+    const backend::B                     # where the arrays below live
     # Model: positions c_j and masses N_j.
-    const centers::Matrix{T}
-    const usage::Vector{T}
+    const centers::M
+    const usage::V
     # Long-axis statistics: the accumulator U is axis_scale * axis_stats.
-    const axis_stats::Union{Nothing,Matrix{T}}
-    const cluster_axes::Union{Nothing,Matrix{T}}
-    const batch_axis::Union{Nothing,Matrix{T}}
+    const axis_stats::Union{Nothing,M}
+    const cluster_axes::Union{Nothing,M}
+    const batch_axis::Union{Nothing,M}
     axis_scale::Float64
     # Removal costs R (cost-based revival only) and their batch sums.
-    const removal::Union{Nothing,Vector{T}}
-    const batch_removal::Union{Nothing,Vector{T}}
+    const removal::Union{Nothing,V}
+    const batch_removal::Union{Nothing,V}
     # Statistics of the batch being accumulated (Float64 for very large batches).
-    const batch_sums::Matrix{A}
-    const batch_counts::Vector{A}
-    const center_norms::Vector{T}
+    const batch_sums::MA
+    const batch_counts::VA
+    const center_norms::V
     batch_objective::Float64
     pending::Int
-    # Totals of the current pass.
+    # Totals of the current pass. The counts live on the host.
     const pass_counts::Vector{Float64}
-    pass_sums::Union{Nothing,Matrix{T}}  # last pass only, for the closing mean
+    pass_sums::Union{Nothing,M}          # last pass only, for the closing mean
     objective::Float64
     # Progress.
     phase::Symbol                        # :new, :running or :done
@@ -95,7 +111,7 @@ mutable struct EmeansState{T<:AbstractFloat,A<:AbstractFloat,R<:AbstractRNG}
     splits_before::Int
     start_time::Float64
     const stats::Vector{EpochStats}
-    const workspace::AssignWorkspace{T}
+    const workspace::W
     # Set by `emeans` for the last pass, when it repairs labels after revivals.
     handover::Union{Nothing,Handover}
 end
@@ -112,6 +128,8 @@ function EmeansState(
     chunk_size::Union{Nothing,Integer}=nothing,
     eltype::Type{<:AbstractFloat}=Float32,
     rng::AbstractRNG=Random.default_rng(),
+    backend=KA.CPU(),
+    kernels::Bool=false,
 )
     T = eltype
     T in (Float32, Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
@@ -120,23 +138,42 @@ function EmeansState(
     A = recipe.batch_size > FLOAT32_COUNT_LIMIT ? Float64 : T
     track = mode !== :none
     cost = mode === :cost
-    cluster_axes = track ? random_unit_columns(rng, T, d, k) : nothing
-    return EmeansState{T,A,typeof(rng)}(
+    zeros_like(S, dims...) = KA.zeros(backend, S, dims...)
+    centers = zeros_like(T, d, k)
+    usage = fill!(zeros_like(T, k), T(INIT_USAGE))
+    batch_sums = zeros_like(A, d, k)
+    batch_counts = zeros_like(A, k)
+    workspace = make_workspace(
+        T, backend, kernels, d, k, chunk_size; max_points=recipe.batch_size
+    )
+    cluster_axes = track ? to_backend(backend, random_unit_columns(rng, T, d, k)) : nothing
+    return EmeansState{
+        T,
+        A,
+        typeof(rng),
+        typeof(backend),
+        typeof(centers),
+        typeof(usage),
+        typeof(batch_sums),
+        typeof(batch_counts),
+        typeof(workspace),
+    }(
         recipe,
         mode,
         threshold,
         rng,
-        zeros(T, d, k),
-        fill(T(INIT_USAGE), k),
-        track ? zeros(T, d, k) : nothing,
+        backend,
+        centers,
+        usage,
+        track ? zeros_like(T, d, k) : nothing,
         cluster_axes,
-        track ? zeros(T, d, k) : nothing,
+        track ? zeros_like(T, d, k) : nothing,
         1.0,
-        cost ? zeros(T, k) : nothing,
-        cost ? zeros(T, k) : nothing,
-        zeros(A, d, k),
-        zeros(A, k),
-        zeros(T, k),
+        cost ? zeros_like(T, k) : nothing,
+        cost ? zeros_like(T, k) : nothing,
+        batch_sums,
+        batch_counts,
+        zeros_like(T, k),
         0.0,
         0,
         zeros(Float64, k),
@@ -150,7 +187,7 @@ function EmeansState(
         0,
         0.0,
         EpochStats[],
-        AssignWorkspace{T}(d, k, chunk_size),
+        workspace,
         nothing,
     )
 end
@@ -211,7 +248,8 @@ function start_epoch!(st::EmeansState{T}) where {T}
     st.splits_before = st.nsplits
     fill!(st.pass_counts, 0)
     st.objective = 0.0
-    st.pass_sums = is_last_epoch(st) ? zeros(T, size(st.centers)) : nothing
+    st.pass_sums =
+        is_last_epoch(st) ? KA.zeros(st.backend, T, size(st.centers)...) : nothing
     return nothing
 end
 
@@ -229,7 +267,7 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
             "expected $(size(st.centers))",
         ),
     )
-    copyto!(st.centers, initial_centers)
+    copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.phase = :running
     start_epoch!(st)
     st.start_time = time()
@@ -249,6 +287,12 @@ function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
     require_running(st)
     size(X, 1) == st.recipe.d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), expected $(st.recipe.d)"))
+    KA.get_backend(X) == st.backend || throw(
+        ArgumentError(
+            "the batch is on $(KA.get_backend(X)), the model on $(st.backend); " *
+            "move the batch first",
+        ),
+    )
     labels = Vector{Int}(undef, size(X, 2))
     accumulate_points!(st, X, axes(X, 2), labels)
     return BatchStats(st.pending, st.batch_objective, labels)
@@ -288,23 +332,20 @@ function accumulate_points!(
     cost = st.revival === :cost
     for first in 1:chunk:m
         len = min(chunk, m - first + 1)
-        gather_columns!(ws.rows, X, view(index, first:(first + len - 1)))
+        load_points!(ws, X, index, first, len)
         assign_block!(ws, len, st.centers, st.center_norms; second=cost)
-        labels = view(ws.labels, 1:len)
-        st.batch_objective += sum(Float64, view(ws.distances, 1:len))
+        st.batch_objective += block_objective(ws, len)
         labels_out === nothing || copyto!(labels_out, first, ws.labels, 1, len)
         second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
-        accumulate_block!(
+        accumulate_loaded!(
+            ws,
+            len,
             st.batch_sums,
             st.batch_counts,
             st.batch_axis,
-            view(ws.rows, :, 1:len),
-            labels,
             st.centers,
             st.cluster_axes,
             st.batch_removal,
-            cost ? ws.distances : nothing,
-            cost ? ws.second_distances : nothing,
         )
     end
     st.pending += m
@@ -382,7 +423,7 @@ function end_epoch!(st::EmeansState)
 end
 
 """
-    finalize!(st::EmeansState) -> Matrix
+    finalize!(st::EmeansState) -> AbstractMatrix
 
 Finish the run and return the `d×k` centroids. Each centroid that received
 points in the last pass becomes their exact mean; the others keep their
@@ -393,14 +434,8 @@ function finalize!(st::EmeansState{T}) where {T}
     require_running(st)
     st.epoch > length(st.recipe.epoch_rows) ||
         throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
-    sums = st.pass_sums
-    @inbounds for j in axes(st.centers, 2)
-        count = st.pass_counts[j]
-        count > 0 || continue
-        for l in axes(st.centers, 1)
-            st.centers[l, j] = sums[l, j] / T(count)
-        end
-    end
+    counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
+    st.centers .= ifelse.(counts .> 0, st.pass_sums ./ max.(counts, one(T)), st.centers)
     st.phase = :done
     return st.centers
 end

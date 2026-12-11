@@ -6,7 +6,7 @@
 The output of [`emeans`](@ref).
 
 # Fields
-- `centers`: the `d×k` centroids.
+- `centers`: the `d×k` centroids, on the backend of the training data.
 - `assignments`: the label of each point from the last pass, or `nothing` when
   they were not captured. Label 0 marks a point the last pass did not visit.
 - `counts`: the number of points behind each centroid's closing mean; with
@@ -81,7 +81,8 @@ function Clustering.KmeansResult(r::EmeansResult, X::AbstractMatrix{<:Real})
         throw(DimensionMismatch("X is not the data this result was trained on"))
     all(>(0), labels) ||
         throw(ArgumentError("some points have no label: the last pass did not visit them"))
-    centers = Matrix(r.centers)
+    centers = Matrix(host_array(r.centers))
+    X = host_array(X)
     D = eltype(centers)
     costs = map(eachindex(labels)) do i
         cost = zero(D)

@@ -16,9 +16,6 @@ position is exactly the batch mean.
 """
 function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
     decay = 1.0 - alpha
-    replace = alpha == 1
-    sums, counts = st.batch_sums, st.batch_counts
-    centers, usage = st.centers, st.usage
     st.objective += st.batch_objective
     st.axis_stats === nothing || update_axes!(st, alpha, decay)
     if st.removal !== nothing
@@ -26,9 +23,22 @@ function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
         st.removal .= T(decay) .* st.removal .+ T(alpha) .* st.batch_removal
         fill!(st.batch_removal, 0)
     end
-    st.pass_counts .+= counts
-    st.pass_sums === nothing || (st.pass_sums .+= sums)
-    replace || (usage .*= T(decay))
+    st.pass_counts .+= host_array(st.batch_counts)
+    st.pass_sums === nothing || (st.pass_sums .+= st.batch_sums)
+    ema_update!(st.workspace, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)
+    return nothing
+end
+
+function ema_update!(
+    ::AssignWorkspace{T},
+    centers::Matrix{T},
+    usage::Vector{T},
+    sums::Matrix,
+    counts::Vector,
+    alpha::Float64,
+) where {T}
+    replace = alpha == 1
+    replace || (usage .*= T(1.0 - alpha))
     @inbounds for j in eachindex(usage)
         count = counts[j]
         count > 0 || continue
@@ -59,19 +69,37 @@ lazily through `st.axis_scale` (`U = axis_scale * axis_stats`), so untouched
 clusters cost nothing.
 """
 function update_axes!(st::EmeansState{T}, alpha::Float64, decay::Float64) where {T}
-    stats, batch, cluster_axes = st.axis_stats, st.batch_axis, st.cluster_axes
     scale = st.axis_scale * decay
     if !(scale > 2.0^-32)
-        stats .*= T(scale)
+        st.axis_stats .*= T(scale)
         scale = 1.0
     end
     st.axis_scale = scale
-    weight = T(alpha / scale)
-    @inbounds for j in eachindex(st.batch_counts)
-        st.batch_counts[j] > 0 || continue
+    axes_update!(
+        st.workspace,
+        st.axis_stats,
+        st.batch_axis,
+        st.cluster_axes,
+        st.batch_counts,
+        alpha / scale,
+    )
+    return nothing
+end
+
+function axes_update!(
+    ::AssignWorkspace{T},
+    stats::Matrix{T},
+    batch::Matrix{T},
+    cluster_axes::Matrix{T},
+    counts::Vector,
+    weight::Float64,
+) where {T}
+    w = T(weight)
+    @inbounds for j in eachindex(counts)
+        counts[j] > 0 || continue
         norm2 = 0.0
         for l in axes(stats, 1)
-            stats[l, j] += weight * batch[l, j]
+            stats[l, j] += w * batch[l, j]
             norm2 += abs2(Float64(stats[l, j]))
             batch[l, j] = 0
         end
