@@ -277,7 +277,8 @@ end
 ```
 
 - Implements `Clustering.assignments`, `counts`, `nclusters`, `wcounts`.
-- Array fields are generic so that a GPU run returns GPU arrays.
+- `centers` is generic, so a GPU run returns centroids on the GPU. Labels and
+  counts are host arrays: the closing handover works on them on the host.
 - `KmeansResult(r)` converts to Clustering.jl's type (copying to CPU, with
   per-point costs computed by one `assign`), for code that dispatches on it.
 - `KmeansResult` is not returned directly because its `assignments` field is
@@ -334,7 +335,7 @@ test/  benchmark/  docs/
 ```
 
 Dependencies: `Clustering`, `KernelAbstractions`, `LinearAlgebra`, `Random`.
-`AcceleratedKernels` is a candidate for backend-agnostic sorting (M4).
+No sorting package is needed: see section 6.
 Clustering.jl is a hard dependency, not an extension, because an extension
 cannot make `EmeansResult` a subtype of `ClusteringResult`.
 
@@ -350,8 +351,8 @@ runs on the host from `k`-sized copies, every 5 steps.
 |---|---|---|
 | Distances | `O(B·k·d)` | `mul!(G, Cᵀ, Xchunk)` through the backend's BLAS, chunked over points and centroids to bound `G` |
 | Top-1 / top-2 | `O(B·k)` | KA kernel, one work item per point: scan `‖c‖² − 2G`, keep best and runner-up, lowest index on ties, then add `‖x‖²` |
-| Cluster sums and counts | `O(B·d)` | Sort the batch's labels, then a KA kernel over `(cluster, dim)` summing its segment. Deterministic. On CPU, threads own label ranges, as faiss does |
-| Removal statistics | `O(B·d)` | KA kernel over the same sorted segments: `p = ⟨x − c, u⟩`, accumulate `p·(x − c)` and `d2 − d1` |
+| Cluster sums and counts | `O(B·d + B·k)` | KA kernel with one work item per cluster: it scans the block's labels and adds its own points, in order. Deterministic, no sort and no atomics. On CPU, threads own label ranges, as faiss does |
+| Removal statistics | `O(B·d)` | Same kernel: `p = ⟨x − c, u⟩`, accumulate `p·(x − c)` and `d2 − d1` |
 | EMA update, Oja normalisation | `O(k·d)` | Broadcasts or a small KA kernel |
 | Split application | `O(splits·d)` | Indexed broadcasts |
 | Row normalisation | `O(k·d)` | Broadcasts |
@@ -363,8 +364,9 @@ Notes:
   port should expect the same gap on NVIDIA hardware. A fused KA kernel that
   computes distances and the running minimum without materialising `G` is an
   M8 experiment, kept only if benchmarks favour it.
-- Atomics-based scatter-add is the fallback if sorting proves slower; it is
-  not deterministic, so the choice is recorded in the recipe.
+- The label scan costs `B·k` comparisons per block, about `1/d` of the
+  distance computation. A sort-based or atomics-based scatter-add is an M8
+  option if a GPU benchmark shows the scan to matter.
 - The CPU path is the KA CPU backend plus BLAS. A specialised threaded path
   for plain `Array`s is allowed where it is measurably faster.
 - State and statistics use the element type of `X` promoted to at least
@@ -425,8 +427,8 @@ Settled at plan review:
 
 Still open:
 
-1. **GPU sort dependency.** AcceleratedKernels.jl versus a per-backend sort
-   through package extensions. Decided in M4 by benchmark.
+1. **Performance on real GPUs.** M4 was validated on the CPU and on JLArrays
+   only. Timings and tuning on CUDA, Metal and AMDGPU are pending.
 2. **Upstreaming.** Whether to propose `emeans` to Clustering.jl once stable,
    or keep a separate package. A separate package is assumed here because of
    the KA dependency.

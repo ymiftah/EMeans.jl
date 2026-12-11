@@ -96,3 +96,31 @@ function accumulate_range!(
     end
     return nothing
 end
+
+"""
+Add the first `len` points of the workspace, with its labels and distances,
+to the batch statistics. `axis_sums` and `removal` may be `nothing`.
+"""
+function accumulate_loaded!(
+    ws::AssignWorkspace,
+    len::Integer,
+    sums,
+    counts,
+    axis_sums,
+    centers,
+    cluster_axes,
+    removal,
+)
+    return accumulate_block!(
+        sums,
+        counts,
+        axis_sums,
+        view(ws.rows, :, 1:len),
+        view(ws.labels, 1:len),
+        centers,
+        cluster_axes,
+        removal,
+        removal === nothing ? nothing : ws.distances,
+        removal === nothing ? nothing : ws.second_distances,
+    )
+end

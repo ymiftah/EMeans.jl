@@ -38,6 +38,16 @@ choosing.
 
 The model is `Float64` for `Float64` data and `Float32` otherwise.
 
+# GPU arrays
+Training runs where `X` lives. For a GPU array (`CuArray`, `MtlArray`, ...)
+the model and the returned centroids are on that GPU; `X` is never copied to
+another device. The labels and counts are returned on the host. On a GPU:
+
+- the data is not checked for NaN or infinite values beyond what assignment
+  detects;
+- use `init=:rand` (the default), a vector of indices or a matrix: the other
+  seeding algorithms of Clustering.jl index the data one element at a time.
+
 # Examples
 ```julia
 X = rand(Float32, 64, 200_000)
@@ -61,6 +71,7 @@ function emeans(
     chunk_size::Union{Nothing,Integer}=nothing,
     rng::AbstractRNG=Random.default_rng(),
     display::Symbol=:none,
+    kernels::Bool=false,
 )
     d, n = size(X)
     1 <= k <= n ||
@@ -81,6 +92,8 @@ function emeans(
         chunk_size,
         eltype=T,
         rng=Random.Xoshiro(rand(rng, UInt64)),
+        backend=KA.get_backend(X),
+        kernels,
     )
     begin!(st, initial)
     recipe = st.recipe

@@ -8,4 +8,5 @@ using Test
     include("test_state.jl")
     include("test_closing.jl")
     include("test_emeans.jl")
+    include("test_backends.jl")
 end

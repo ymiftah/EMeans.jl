@@ -10,6 +10,7 @@ The main entry point is [`emeans`](@ref). The implementation plan lives in
 module EMeans
 
 using LinearAlgebra: mul!, norm
+using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const
 using Random: Random, AbstractRNG
 using Statistics: median
 using Clustering:
@@ -29,9 +30,12 @@ export Recipe, scheduled_alpha
 # Re-exported from Clustering.jl.
 export assignments, counts, nclusters, wcounts, KmeansResult
 
+const KA = KernelAbstractions
+
 include("recipe.jl")
 include("assign.jl")
 include("accumulate.jl")
+include("kernels.jl")
 include("handover.jl")
 include("state.jl")
 include("update.jl")

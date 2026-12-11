@@ -39,8 +39,8 @@ function handover_finish!(
     st.handover = nothing
     (h === nothing || isempty(h.events)) && return (second=0, searched=0, twins=0)
     moved_at = h.moved_at
-    centers = st.centers
     ws = st.workspace
+    chunk = chunk_length(ws)
 
     # 1. Points whose centroid moved away after they were assigned.
     stale = falses(length(labels))
@@ -59,20 +59,23 @@ function handover_finish!(
         end
     end
     if !isempty(search)
-        column_norms!(st.center_norms, centers)
-        chunk = chunk_length(ws)
+        column_norms!(st.center_norms, st.centers)
+        found = Vector{Int}(undef, chunk)
         for first in 1:chunk:length(search)
             len = min(chunk, length(search) - first + 1)
-            part = view(search, first:(first + len - 1))
-            gather_columns!(ws.rows, X, part)
-            assign_block!(ws, len, centers, st.center_norms)
-            labels[part] .= view(ws.labels, 1:len)
+            load_points!(ws, X, search, first, len)
+            assign_block!(ws, len, st.centers, st.center_norms)
+            copyto!(found, 1, ws.labels, 1, len)
+            for i in 1:len
+                labels[search[first + i - 1]] = found[i]
+            end
         end
     end
 
     # 2. Points a donor held before a split: the nearer of the two centroids.
     events = sort(h.events)                 # by donor, then by time of birth
-    twins = 0
+    candidates = Int[]                      # points with a twin to consider
+    children = Int[]
     @inbounds for p in 1:rows
         i = order[p]
         stale[i] && continue
@@ -81,20 +84,34 @@ function handover_finish!(
         e <= length(events) || continue
         donor, born, child = events[e]
         (donor == own && moved_at[child] == born) || continue
-        near_own = near_child = 0.0
-        for l in axes(centers, 1)
-            x = T(X[l, i])
-            near_own += abs2(Float64(x - centers[l, own]))
-            near_child += abs2(Float64(x - centers[l, child]))
-        end
-        if near_child < near_own || (near_child == near_own && child < own)
-            labels[i] = child
-            twins += 1
+        push!(candidates, i)
+        push!(children, child)
+    end
+    twins = 0
+    if !isempty(candidates)
+        centers = host_array(st.centers)
+        for first in 1:chunk:length(candidates)
+            len = min(chunk, length(candidates) - first + 1)
+            load_points!(ws, X, candidates, first, len)
+            points = host_array(ws.rows)
+            @inbounds for c in 1:len
+                i = candidates[first + c - 1]
+                own, child = labels[i], children[first + c - 1]
+                near_own = near_child = 0.0
+                for l in axes(centers, 1)
+                    near_own += abs2(Float64(points[l, c] - centers[l, own]))
+                    near_child += abs2(Float64(points[l, c] - centers[l, child]))
+                end
+                if near_child < near_own || (near_child == near_own && child < own)
+                    labels[i] = child
+                    twins += 1
+                end
+            end
         end
     end
 
     # 3. Closing sums of every centroid that gave or received points.
-    rebuild = falses(size(centers, 2))
+    rebuild = falses(length(moved_at))
     for (donor, _, child) in events
         rebuild[donor] = true
         rebuild[child] = true
@@ -111,35 +128,28 @@ end
 function rebuild_closing_sums!(
     st::EmeansState{T}, X, order, rows, labels, rebuild
 ) where {T}
-    sums, counts = st.pass_sums, st.pass_counts
+    counts = st.pass_counts
     ws = st.workspace
-    @inbounds for j in eachindex(rebuild)
-        rebuild[j] || continue
-        counts[j] = 0
-        for l in axes(sums, 1)
-            sums[l, j] = 0
-        end
-    end
+    flagged = findall(rebuild)
+    st.pass_sums[:, flagged] = KA.zeros(
+        st.backend, T, size(st.pass_sums, 1), length(flagged)
+    )
+    counts[flagged] .= 0
     members = [order[p] for p in 1:rows if rebuild[labels[order[p]]]]
-    ignored = zeros(T, length(counts))
+    ignored = KA.zeros(st.backend, T, length(counts))
     chunk = chunk_length(ws)
+    part_labels = Vector{Int}(undef, chunk)
     for first in 1:chunk:length(members)
         len = min(chunk, length(members) - first + 1)
-        part = view(members, first:(first + len - 1))
-        gather_columns!(ws.rows, X, part)
-        part_labels = labels[part]
-        accumulate_block!(
-            sums,
-            ignored,
-            nothing,
-            view(ws.rows, :, 1:len),
-            part_labels,
-            st.centers,
-            nothing,
-        )
-        for a in part_labels
-            counts[a] += 1
+        load_points!(ws, X, members, first, len)
+        for i in 1:len
+            part_labels[i] = labels[members[first + i - 1]]
+            counts[part_labels[i]] += 1
         end
+        set_labels!(ws, part_labels, len)
+        accumulate_loaded!(
+            ws, len, st.pass_sums, ignored, nothing, st.centers, nothing, nothing
+        )
     end
     return nothing
 end

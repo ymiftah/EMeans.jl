@@ -32,60 +32,71 @@ end
 Split each donor `l` into its target `j`. The two copies go to `c_l ∓ s u_l`
 with `s = sqrt(2‖U_l‖ / (π N_l))`: the half-means of a Gaussian of second
 moment `‖U_l‖ / N_l` along the long axis `u_l`. Each copy takes half of the
-donor's mass and axis statistics.
+donor's mass, axis statistics and removal cost.
+
+The few columns concerned are computed on the host and written back.
 """
-function apply_splits!(st::EmeansState{T}, donors, targets) where {T}
-    centers, usage = st.centers, st.usage
+function apply_splits!(
+    st::EmeansState{T}, donors::Vector{Int}, targets::Vector{Int}
+) where {T}
+    backend = st.backend
     stats, cluster_axes = st.axis_stats, st.cluster_axes
-    @inbounds for (l, j) in zip(donors, targets)
+    center = Float64.(host_array(st.centers[:, donors]))
+    mass = Float64.(host_array(st.usage[donors]))
+    donor_columns = Matrix{T}(undef, size(center))
+    child_columns = Matrix{T}(undef, size(center))
+    stat = stats === nothing ? nothing : Float64.(host_array(stats[:, donors]))
+    axis = stats === nothing ? nothing : Float64.(host_array(cluster_axes[:, donors]))
+    for s in eachindex(donors)
         spread = 0.0
-        if stats !== nothing
-            axis_norm = st.axis_scale * sqrt(sum(x -> abs2(Float64(x)), view(stats, :, l)))
-            mass = Float64(usage[l])
-            if axis_norm > 0 && mass > 0 && isfinite(axis_norm) && isfinite(mass)
-                spread = sqrt(2 * (axis_norm / mass) / π)
+        if stat !== nothing
+            axis_norm = st.axis_scale * sqrt(sum(abs2, view(stat, :, s)))
+            if axis_norm > 0 && mass[s] > 0 && isfinite(axis_norm) && isfinite(mass[s])
+                spread = sqrt(2 * (axis_norm / mass[s]) / π)
             end
         end
         collapsed = true
-        for i in axes(centers, 1)
-            center = Float64(centers[i, l])
-            offset = spread == 0 ? 0.0 : spread * Float64(cluster_axes[i, l])
-            centers[i, l] = T(center - offset)
-            centers[i, j] = T(center + offset)
-            collapsed &= centers[i, l] == centers[i, j]
+        for i in axes(center, 1)
+            offset = spread == 0 ? 0.0 : spread * axis[i, s]
+            donor_columns[i, s] = T(center[i, s] - offset)
+            child_columns[i, s] = T(center[i, s] + offset)
+            collapsed &= donor_columns[i, s] == child_columns[i, s]
         end
         if collapsed
             # Identical copies would tie forever: separate them by one ulp.
-            value = centers[1, j]
+            value = child_columns[1, s]
             next = nextfloat(value)
-            centers[1, j] = isfinite(next) ? next : prevfloat(value)
+            child_columns[1, s] = isfinite(next) ? next : prevfloat(value)
         end
-        half = usage[l] / 2
-        usage[l] = half
-        usage[j] = half
-        if stats !== nothing
-            for i in axes(stats, 1)
-                stats[i, l] /= 2
-                stats[i, j] = stats[i, l]
-                cluster_axes[i, j] = cluster_axes[i, l]
-            end
-        end
-        if st.removal !== nothing
-            st.removal[l] /= 2
-            st.removal[j] = st.removal[l]
-            handover = st.handover
-            if handover !== nothing
-                # Last pass of `emeans`: the labels are repaired at its end.
+    end
+    st.centers[:, donors] = to_backend(backend, donor_columns)
+    st.centers[:, targets] = to_backend(backend, child_columns)
+    half = to_backend(backend, T.(mass ./ 2))
+    st.usage[donors] = half
+    st.usage[targets] = half
+    if stats !== nothing
+        halved = stats[:, donors] ./ T(2)
+        stats[:, donors] = halved
+        stats[:, targets] = halved
+        cluster_axes[:, targets] = cluster_axes[:, donors]
+    end
+    if st.removal !== nothing
+        halved = st.removal[donors] ./ T(2)
+        st.removal[donors] = halved
+        st.removal[targets] = halved
+        handover = st.handover
+        if handover !== nothing
+            # Last pass of `emeans`: the labels are repaired at its end.
+            for (l, j) in zip(donors, targets)
                 handover.moved_at[j] = handover.done
                 push!(handover.events, (l, handover.done, j))
-            elseif st.pass_sums !== nothing
-                # Last pass: the points both ends received before the split no
-                # longer describe them, so their closing means restart here.
-                st.pass_sums[:, l] .= 0
-                st.pass_sums[:, j] .= 0
-                st.pass_counts[l] = 0
-                st.pass_counts[j] = 0
             end
+        elseif st.pass_sums !== nothing
+            # Last pass: the points both ends received before the split no
+            # longer describe them, so their closing means restart here.
+            both = vcat(donors, targets)
+            st.pass_sums[:, both] = KA.zeros(backend, T, size(center, 1), length(both))
+            st.pass_counts[both] .= 0
         end
     end
     st.nsplits += length(donors)
@@ -129,20 +140,21 @@ function choose_cost_splits(
     return donors[1:npairs], candidates[1:npairs]
 end
 
-"`‖U_j‖` of every cluster, in Float64."
+"`‖U_j‖` of every cluster, on the host."
 function axis_norms(st::EmeansState)
-    stats = st.axis_stats
-    return map(axes(stats, 2)) do j
-        return st.axis_scale * sqrt(sum(x -> abs2(Float64(x)), view(stats, :, j)))
-    end
+    return st.axis_scale .* sqrt.(column_norms64(st.axis_stats))
 end
+
+column_norms64(A::Matrix) = [sum(x -> abs2(Float64(x)), col) for col in eachcol(A)]
+column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims=1))))
 
 "Revive the unused clusters of `st`; returns the number of splits."
 function revive_unused!(st::EmeansState)
+    usage = host_array(st.usage)
     donors, targets = if st.revival === :cost
-        choose_cost_splits(Float64.(st.removal), st.usage, axis_norms(st))
+        choose_cost_splits(Float64.(host_array(st.removal)), usage, axis_norms(st))
     else
-        choose_mass_splits(st.usage, st.unused_threshold, st.rng)
+        choose_mass_splits(usage, st.unused_threshold, st.rng)
     end
     isempty(donors) && return 0
     return apply_splits!(st, donors, targets)
