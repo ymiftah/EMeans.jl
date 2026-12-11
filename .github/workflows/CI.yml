@@ -35,20 +35,37 @@ jobs:
   docs:
     name: Documentation
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    # Deployment writes to gh-pages and reports a commit status; PR builds
+    # from forks get a read-only token and simply skip the deploy step.
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+      statuses: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - uses: julia-actions/setup-julia@v2
         with:
           version: "1.10"
       - uses: julia-actions/cache@v2
-      - name: Build the documentation
+      - name: Install the documentation dependencies
         run: |
           julia --project=docs -e '
             using Pkg
             Pkg.develop(PackageSpec(path=pwd()))
             Pkg.instantiate()'
-          julia --project=docs docs/make.jl
+      - name: Build and deploy the documentation
+        # `deploydocs` only pushes for main, tags and same-repo pull requests
+        # (previews); elsewhere it just builds.
+        run: julia --project=docs docs/make.jl
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCUMENTER_KEY: ${{ secrets.DOCUMENTER_KEY }}
 
   format:
     name: Format

@@ -1,5 +1,6 @@
 # EMeans.jl
 
+[![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://ymiftah.github.io/EMeans.jl/dev/)
 [![CI](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Aqua](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml?query=branch%3Amain)
 [![JET](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml?query=branch%3Amain)
@@ -54,17 +55,42 @@ Goals:
 
 ## Documentation and benchmarks
 
-The documentation is under [`docs/src`](docs/src); build it with
+The documentation is at <https://ymiftah.github.io/EMeans.jl/dev/>. Its sources are in [`docs/src`](docs/src) and [`docs/literate`](docs/literate) (Literate.jl scripts); build it with
 
 ```
 julia --project=docs -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
 julia --project=docs docs/make.jl
 ```
 
-[`docs/src/benchmarks.md`](docs/src/benchmarks.md) compares EMeans.jl with
-`Clustering.kmeans` and with the faiss reference on a 4-core CPU. On its three
-synthetic problems, 5 passes of e-means reach a lower error than 25 iterations
-of Lloyd's algorithm, in 1 to 3 seconds.
+### Benchmarks
+
+Measured on a 4-core CPU with [`benchmark/run.jl`](benchmark/run.jl) and
+[`benchmark/reference.py`](benchmark/reference.py); the raw results are in
+[`benchmark/results`](benchmark/results) and the documentation's Benchmarks
+page plots them. Error is the sum of squared distances to the nearest
+centroid. Timings on this shared machine vary by up to about 40% between
+runs.
+
+`emeans` (default 5 passes) against `Clustering.kmeans` (25 iterations):
+
+| Problem | `emeans` | `Clustering.kmeans` | Speed-up | Error ratio |
+|:--|--:|--:|--:|--:|
+| n = 200,000, d = 64, k = 1,024 | 1.30 s | 113.5 s | 87x | 0.976 |
+| n = 500,000, d = 32, k = 256 | 0.99 s | 24.6 s | 25x | 0.980 |
+| n = 100,000, d = 128, k = 4,096 | 3.08 s | 251.6 s | 82x | 0.964 |
+
+`emeans` against the Python reference (faiss `NumpyEmeans`, same 5-pass
+recipe):
+
+| Problem | EMeans.jl | Python | Python / Julia time | Julia / Python error |
+|:--|--:|--:|--:|--:|
+| n = 200,000, d = 64, k = 1,024 | 1.30 s | 1.38 s | 1.06 | 0.999 |
+| n = 500,000, d = 32, k = 256 | 0.99 s | 1.14 s | 1.15 | 0.995 |
+| n = 100,000, d = 128, k = 4,096 | 3.08 s | 4.32 s | 1.40 | 1.001 |
+
+Most of the gap to `Clustering.kmeans` is implementation, not algorithm:
+faiss's own Lloyd `Kmeans` runs 25 iterations in 1.2 to 19 s on the same
+problems.
 
 ## Citation
 
