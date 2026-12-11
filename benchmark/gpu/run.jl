@@ -75,6 +75,9 @@ function stages(Device, data, m)
     run_load(w, x) = () -> (load_points!(w, x, index, 1, m); sync())
     run_assign(w, c, cn) = () -> assign_block!(w, m, c, cn; second=true)
     function run_product(w, c)
+        if w isa KernelWorkspace
+            return () -> (mul!(view(w.gram, 1:m, :), view(w.rows, :, 1:m)', c); sync())
+        end
         return () -> (mul!(view(w.gram, :, 1:m), c', view(w.rows, :, 1:m)); sync())
     end
     function run_accumulate(w, s, c, u)

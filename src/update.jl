@@ -49,11 +49,11 @@ function ema_update!(
         mass = retained + added
         weight = added / mass
         if weight == 1
-            for l in axes(centers, 1)
+            @simd for l in axes(centers, 1)
                 centers[l, j] = sums[l, j] / count
             end
         else
-            for l in axes(centers, 1)
+            @simd for l in axes(centers, 1)
                 centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
             end
         end
@@ -100,14 +100,15 @@ function axes_update!(
     @inbounds for j in eachindex(counts)
         counts[j] > 0 || continue
         norm2 = 0.0
-        for l in axes(stats, 1)
-            stats[l, j] += w * batch[l, j]
-            norm2 += abs2(Float64(stats[l, j]))
+        @simd for l in axes(stats, 1)
+            v = stats[l, j] + w * batch[l, j]
+            stats[l, j] = v
+            norm2 += abs2(Float64(v))
             batch[l, j] = 0
         end
         norm2 > 0 || continue
-        inverse = 1 / sqrt(norm2)
-        for l in axes(stats, 1)
+        inverse = T(1 / sqrt(norm2))
+        @simd for l in axes(stats, 1)
             cluster_axes[l, j] = stats[l, j] * inverse
         end
     end
