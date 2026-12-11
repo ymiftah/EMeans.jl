@@ -225,7 +225,7 @@ function resolve_revival(revival::Symbol, k::Integer)
 end
 
 function resolve_revival(revival::Real, k::Integer)
-    (isfinite(revival) && revival >= 0) || throw(
+    (!(revival isa Bool) && isfinite(revival) && revival >= 0) || throw(
         ArgumentError(
             "revival must be :cost, :none or a non-negative number, got $revival"
         ),
@@ -304,6 +304,7 @@ The returned `labels` are those of the columns of `X`.
 """
 function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
     require_running(st)
+    X = one_based(X)
     size(X, 1) == st.recipe.d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), expected $(st.recipe.d)"))
     KA.get_backend(X) == st.backend || throw(

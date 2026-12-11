@@ -208,10 +208,19 @@ using Clustering: Clustering, kmeans
             (small, 5, (; display=:loud)),
             (small, 5, (; revival=:always)),
             (small, 5, (; revival=-1)),
+            (small, 5, (; revival=true)),
+            (small, 5, (; alpha0=1.5)),
             (bad, 5, (; init=collect(2:6))),
         )
             @test_throws ArgumentError emeans(data, k; kwargs...)
         end
+        # An array whose axes do not start at 1 is read by position: the
+        # labels are those of its columns in order.
+        shifted = view(small, :, Base.IdentityUnitRange(2:50))
+        @test axes(shifted, 2) == 2:50
+        run(A) = emeans(A, 5; rng=MersenneTwister(1))
+        @test assignments(run(shifted)) == assignments(run(small[:, 2:50]))
+        @test assign(small[:, 1:5], shifted) == assign(small[:, 1:5], small[:, 2:50])
     end
 
     @testset "display" begin

@@ -194,8 +194,7 @@ function Recipe(
     if alpha0 === nothing
         step = step_law(n, k, nepochs, batch)
     else
-        (isfinite(alpha0) && alpha0 > 0) ||
-            throw(ArgumentError("alpha0 must be positive and finite, got $alpha0"))
+        0 < alpha0 <= 1 || throw(ArgumentError("alpha0 must be in (0, 1], got $alpha0"))
         step = Float64(alpha0)
     end
     rows = epoch_rows(n, nepochs)

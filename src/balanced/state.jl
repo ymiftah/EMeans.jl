@@ -270,6 +270,7 @@ Train on one batch of exactly `st.recipe.batch_size` points, the columns of
 `X`. Returns the cluster each point was given to, after the capacity cap.
 """
 function step!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
+    X = one_based(X)
     size(X, 1) == st.recipe.d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), expected $(st.recipe.d)"))
     KA.get_backend(X) == st.backend || throw(

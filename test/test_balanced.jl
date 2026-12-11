@@ -221,6 +221,7 @@ end
             (; batch_law=:fast),
             (; batch_size=0),
             (; alpha0=0),
+            (; alpha0=1.5),
         )
             @test_throws ArgumentError BalancedRecipe(100, 2, 4; bad...)
         end
@@ -396,7 +397,9 @@ end
         @test_throws ArgumentError emeans_balanced(X, 0)
         @test_throws ArgumentError emeans_balanced(X, n + 1)
         @test_throws ArgumentError emeans_balanced(X, k; display=:loud)
-        @test_throws MethodError emeans_balanced(X, k; spherical=true)
+        # Only training keywords are forwarded: no typo, no internal keyword.
+        @test_throws ArgumentError emeans_balanced(X, k; spherical=true)
+        @test_throws ArgumentError emeans_balanced(X, k; eltype=Float64)
     end
 
     @testset "display" begin

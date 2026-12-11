@@ -85,16 +85,9 @@ function Clustering.KmeansResult(r::EmeansResult, X::AbstractMatrix{<:Real})
         throw(DimensionMismatch("X is not the data this result was trained on"))
     all(>(0), labels) ||
         throw(ArgumentError("some points have no label: the last pass did not visit them"))
+    X = one_based(X)
     centers = Matrix(host_array(r.centers))
-    X = host_array(X)
-    D = eltype(centers)
-    costs = map(eachindex(labels)) do i
-        cost = zero(D)
-        @inbounds for l in axes(centers, 1)
-            cost += abs2(D(X[l, i]) - centers[l, labels[i]])
-        end
-        return cost
-    end
+    costs = label_costs(centers, host_array(X), labels)
     return KmeansResult(
         centers,
         Vector{Int}(labels),
@@ -105,4 +98,17 @@ function Clustering.KmeansResult(r::EmeansResult, X::AbstractMatrix{<:Real})
         r.recipe.total_steps,
         true,
     )
+end
+
+"Squared distance of each column of `X` to the column of `centers` it is labelled with."
+function label_costs(centers::Matrix{D}, X::AbstractMatrix, labels) where {D}
+    costs = Vector{D}(undef, length(labels))
+    @inbounds for i in eachindex(labels)
+        cost = zero(D)
+        for l in axes(centers, 1)
+            cost += abs2(D(X[l, i]) - centers[l, labels[i]])
+        end
+        costs[i] = cost
+    end
+    return costs
 end
