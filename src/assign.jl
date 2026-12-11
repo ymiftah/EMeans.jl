@@ -252,20 +252,39 @@ function assign(
     T = state_eltype(promote_type(eltype(centers), eltype(X)))
     backend = KA.get_backend(X)
     C = centers_on(backend, T, centers)
+    cnorm = KA.zeros(backend, T, k)
+    spherical || column_norms!(cnorm, C)
+    labels, distances = assign_scored(C, cnorm, X; raw=spherical, chunk_size, kernels)
+    spherical && (distances .*= T(-0.5))    # scores −2⟨x, c⟩ to similarities
+    return labels, distances
+end
+
+"""
+Assign each column of `X` to the column `j` of `C` of lowest score
+`cnorm[j] − 2⟨x, c_j⟩`. Returns the labels and the scores, with `‖x‖²` added
+unless `raw`. `C` and `cnorm` are on the backend of `X`.
+"""
+function assign_scored(
+    C::AbstractMatrix{T},
+    cnorm::AbstractVector{T},
+    X::AbstractMatrix;
+    raw::Bool=false,
+    chunk_size::Union{Nothing,Integer}=nothing,
+    kernels::Bool=false,
+) where {T}
+    d, k = size(C)
+    backend = KA.get_backend(X)
     n = size(X, 2)
     labels = KA.zeros(backend, Int, n)
     distances = KA.zeros(backend, T, n)
     ws = make_workspace(T, backend, kernels, d, k, chunk_size; max_points=n)
-    cnorm = KA.zeros(backend, T, k)
-    spherical || column_norms!(cnorm, C)
     chunk = chunk_length(ws)
     for first in 1:chunk:n
         m = min(chunk, n - first + 1)
         load_points!(ws, X, 1:n, first, m)
-        assign_block!(ws, m, C, cnorm; raw=spherical)
+        assign_block!(ws, m, C, cnorm; raw)
         copyto!(labels, first, ws.labels, 1, m)
         copyto!(distances, first, ws.distances, 1, m)
     end
-    spherical && (distances .*= T(-0.5))    # scores −2⟨x, c⟩ to similarities
     return labels, distances
 end
