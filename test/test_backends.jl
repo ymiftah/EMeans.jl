@@ -126,6 +126,9 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         @test Array(run(view(Xd, :, 1:n); init=seeds).centers) == Array(by_index.centers)
         subset = run(Xd; max_points_per_centroid=50)
         host_subset = run(X; max_points_per_centroid=50)
+        # Across 25 Float32 revivals, a 1-ULP GEMM rounding difference between
+        # cuBLAS and OpenBLAS can permute tied cluster IDs; compare the trained
+        # mask, sorted counts, and objective.
         @test iszero.(assignments(subset)) == iszero.(assignments(host_subset))
         @test sort(counts(subset)) == sort(counts(host_subset))
         @test subset.objective ≈ host_subset.objective rtol = 1e-4

@@ -365,7 +365,8 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
                 nothing,
                 st.centers,
                 nothing,
-                nothing,
+                nothing;
+                tally=false,
             )
         end
         if recipe.unused_threshold > 0 && (st.step + 1) % CHECK_UNUSED_EVERY == 0

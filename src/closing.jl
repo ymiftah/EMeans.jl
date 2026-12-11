@@ -148,7 +148,7 @@ function rebuild_closing_sums!(
         end
         set_labels!(ws, part_labels, len)
         accumulate_loaded!(
-            ws, len, pass_sums, ignored, nothing, st.centers, nothing, nothing
+            ws, len, pass_sums, ignored, nothing, st.centers, nothing, nothing; tally=false
         )
     end
     return nothing

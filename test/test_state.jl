@@ -106,6 +106,24 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         @test [s.objective for s in chunked.stats] ≈ [s.objective for s in whole.stats]
     end
 
+    @testset "failed multi-chunk batch resets accumulators" begin
+        st = begin!(
+            EmeansState(2, 2, 8; nepochs=1, batch_size=4, alpha0=1.0, chunk_size=2),
+            Float32[0 10; 0 10],
+        )
+        bad = Float32[0 10 0 NaN32; 0 10 0 0]
+        @test_throws ArgumentError accumulate!(st, bad)
+        @test st.pending == 0
+        @test iszero(st.batch_sums) && iszero(st.batch_counts)
+        @test st.batch_removal === nothing || iszero(st.batch_removal)
+        # A subsequent valid batch sees no leaked sums from chunk 1 of `bad`.
+        good = Float32[1 1 9 9; 0 0 10 10]
+        stats = accumulate!(st, good)
+        @test st.batch_counts == Float32[2, 2]
+        @test st.batch_sums == Float32[2 18; 0 20]
+        update!(st, stats)
+    end
+
     @testset "closing statistics survive a mass-based revival" begin
         st = EmeansState(1, 2, 5; nepochs=1, batch_size=1, alpha0=0.5, revival=0.1)
         begin!(st, line(0, 100))
