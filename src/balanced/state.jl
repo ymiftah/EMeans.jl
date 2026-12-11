@@ -242,9 +242,7 @@ end
 rows_energy(ws::KernelWorkspace, len::Integer) = Float64(sum(abs2, view(ws.rows, :, 1:len)))
 
 "Overwrite the workspace labels with `labels[first:first+len-1]`."
-function set_labels!(
-    ws::AbstractWorkspace, labels::Vector{Int}, first::Integer, len::Integer
-)
+function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
     copyto!(ws.labels, 1, labels, first, len)
     return nothing
 end
@@ -328,7 +326,7 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
         load_points!(ws, X, index, first, len)
         assign_block!(ws, len, st.centers, st.center_norms; second=capping, raw=true)
         energy += rows_energy(ws, len)
-        copyto!(codes, first, ws.labels, 1, len)
+        copyto!(codes, first, labels_host(ws), 1, len)
         copyto!(score, first, ws.distances, 1, len)
         if capping
             copyto!(st.second, first, ws.second_labels, 1, len)
@@ -427,7 +425,7 @@ function masked_search!(
         len = min(chunk, length(positions) - first + 1)
         load_points!(ws, X, columns, first, len)
         assign_block!(ws, len, st.centers, st.center_norms; raw=true)
-        copyto!(labels, 1, ws.labels, 1, len)
+        copyto!(labels, 1, labels_host(ws), 1, len)
         copyto!(scores, 1, ws.distances, 1, len)
         @inbounds for i in 1:len
             p = positions[first + i - 1]
