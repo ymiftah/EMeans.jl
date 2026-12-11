@@ -24,7 +24,7 @@ function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
         removal .= T(decay) .* removal .+ T(alpha) .* batch_removal
         fill!(batch_removal, 0)
     end
-    st.pass_counts .+= host_array(st.batch_counts)
+    st.pass_counts .+= batch_counts_host(st.workspace, st.batch_counts)
     pass_sums = st.pass_sums
     pass_sums === nothing || (pass_sums .+= st.batch_sums)
     ema_update!(st.workspace, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)

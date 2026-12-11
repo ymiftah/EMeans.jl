@@ -344,6 +344,7 @@ function accumulate_points!(
     if st.pending == 0
         fill!(st.batch_sums, 0)
         fill!(st.batch_counts, 0)
+        fill!(batch_counts_host(st.workspace, st.batch_counts), 0)
         st.batch_objective = 0.0
         # Spherical scores are −2⟨x, c⟩: no centroid norm.
         st.spherical || column_norms!(st.center_norms, st.centers)
@@ -358,7 +359,7 @@ function accumulate_points!(
         assign_block!(ws, len, centers, st.center_norms; second=cost, raw=st.spherical)
         # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
         st.batch_objective += block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
-        labels_out === nothing || copyto!(labels_out, first, ws.labels, 1, len)
+        labels_out === nothing || copyto!(labels_out, first, labels_host(ws), 1, len)
         second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
         accumulate_loaded!(
             ws,
