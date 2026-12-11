@@ -4,12 +4,15 @@ A Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/co
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for
 Lloyd's k-means based on exponential moving averages.
 
-**Status: early development.** Milestones M1–M6 of
+**Status: early development.** Milestones M0–M7 of
 [`docs/PLAN.md`](docs/PLAN.md) are done: training, assignment, cost-based and
 mass-based cluster revival, spherical mode, balanced e-means, the
-caller-driven batch loop, and a KernelAbstractions.jl path for GPU arrays. The
-GPU path is tested on the CPU and with JLArrays only; it has not been run on a
-real GPU yet.
+caller-driven batch loop, a KernelAbstractions.jl path for GPU arrays,
+documentation and benchmarks. The GPU path is tested on the CPU and with
+JLArrays only; it has not been run on a real GPU yet. The package is not
+registered.
+
+Install with `Pkg.add(url="https://github.com/ymiftah/EMeans.jl")`.
 
 ```julia
 using EMeans
@@ -43,6 +46,20 @@ Goals:
   (`emeans(X, k)` returning a `ClusteringResult`);
 - one code path for CPU and GPU arrays through
   [KernelAbstractions.jl](https://github.com/JuliaGPU/KernelAbstractions.jl).
+
+## Documentation and benchmarks
+
+The documentation is under [`docs/src`](docs/src); build it with
+
+```
+julia --project=docs -e 'using Pkg; Pkg.develop(path="."); Pkg.instantiate()'
+julia --project=docs docs/make.jl
+```
+
+[`docs/src/benchmarks.md`](docs/src/benchmarks.md) compares EMeans.jl with
+`Clustering.kmeans` and with the faiss reference on a 4-core CPU. On its three
+synthetic problems, 5 passes of e-means reach a lower error than 25 iterations
+of Lloyd's algorithm, in 1 to 3 seconds.
 
 ## Citation
 

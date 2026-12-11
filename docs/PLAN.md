@@ -400,6 +400,13 @@ Each milestone is one pull request with its tests.
 | M7 | Documentation (Documenter), benchmarks against `Clustering.kmeans` and the Python, registration in General | Benchmark report in the repo; docs build in CI |
 | M8 | Optional: Float16 operands, fused assignment kernel, Metal/AMDGPU/oneAPI validation, multi-GPU | Each kept only with a benchmark showing a gain |
 
+Status: M0 to M7 are implemented. Open items from them:
+
+- M4: the kernels have not been run on a real GPU.
+- M7: the package is prepared for registration (metadata, compat bounds, Aqua
+  checks, TagBot) but not registered; the version is still `0.1.0-DEV`. The
+  documentation is built in CI and not published.
+
 M1 to M3 are the algorithm and can be reviewed against the Python line by
 line. M4 changes no behaviour, so M1–M3 tests are its regression suite.
 

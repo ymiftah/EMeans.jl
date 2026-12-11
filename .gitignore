@@ -4,3 +4,6 @@ Manifest.toml
 *.jl.*.cov
 *.jl.mem
 .vscode/
+/benchmark/Manifest.toml
+/benchmark-results/
+/docs/Manifest.toml
