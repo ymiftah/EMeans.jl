@@ -33,14 +33,20 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         DEVICE.float64 &&
             @test assign(DEVICE.array(Float64.(C)), DEVICE.array(Float64.(X)))[2] isa
             DeviceArray{Float64}
-        # Ties go to the lowest label on the kernel path as well.
+        # Ties go to the lowest label on the kernel path as well, including across k-tiles.
         twins = hcat(C[:, 3], C, C[:, 3])
         @test Array(assign(DEVICE.array(twins), DEVICE.array(twins))[1])[[1, 4, end]] ==
             [1, 1, 1]
+        @test Array(
+            assign(DEVICE.array(twins), DEVICE.array(twins); centroid_block = 5)[1]
+        )[[1, 4, end]] == [1, 1, 1]
         bad = copy(X)
         bad[2, 17] = NaN32
         @test_throws ArgumentError assign(DEVICE.array(C), DEVICE.array(bad))
         @test_throws ArgumentError assign(DEVICE.array(C), DEVICE.array(X); chunk_size = 0)
+        @test_throws ArgumentError assign(
+            DEVICE.array(C), DEVICE.array(X); centroid_block = 0
+        )
     end
 
     @testset "runner-up and batch statistics" begin
@@ -59,6 +65,21 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             (host.labels, host.second_labels)
         @test Array(device.distances) ≈ host.distances
         @test Array(device.second_distances) ≈ host.second_distances
+        # Tiled k-blocking matches single-tile for both Euclidean and raw (spherical) with second = true.
+        tiled = KernelWorkspace{Float32}(DEVICE.backend, d, k, m; centroid_block = 4)
+        load_points!(tiled, DEVICE.array(X), 1:n, 101, m)
+        for raw in (false, true)
+            EMeans.assign_block!(host, m, C, cnorm; second = true, raw)
+            EMeans.assign_block!(
+                tiled, m, DEVICE.array(C), DEVICE.array(cnorm); second = true, raw
+            )
+            @test (Array(tiled.labels)[1:m], Array(tiled.second_labels)) ==
+                (host.labels, host.second_labels)
+            @test Array(tiled.distances) ≈ host.distances
+            @test Array(tiled.second_distances) ≈ host.second_distances
+        end
+        # Restore Euclidean state on host for accumulate_loaded! below.
+        EMeans.assign_block!(host, m, C, cnorm; second = true)
         # Three centroids at the same distance: the lowest label, then the next.
         triplets = DEVICE.array(hcat(C[:, 3], C, C[:, 3]))
         tied = KernelWorkspace{Float32}(DEVICE.backend, d, k + 2, 1)
@@ -240,25 +261,73 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         sim, hsim = assign(device, DEVICE.array(B)), assign(host, B)
         @test Array(sim[1]) == hsim[1]
         @test Array(sim[2]) ≈ hsim[2] rtol = 1.0e-4
+        # Full training with GPU k-tiling (centroid_block < k) on both spherical and Euclidean :cost.
+        tiled_sph = emeans(
+            DEVICE.array(B), k; init, spherical = true, nepochs = 2, centroid_block = 5,
+            rng = MersenneTwister(2),
+        )
+        @test assignments(tiled_sph) == assignments(host)
+        @test Array(tiled_sph.centers) ≈ host.centers rtol = 1.0e-4
+        host_euc = emeans(B, k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3))
+        tiled_euc = emeans(
+            DEVICE.array(B), k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3)
+        )
+        @test assignments(tiled_euc) == assignments(host_euc)
+        @test Array(tiled_euc.centers) ≈ host_euc.centers rtol = 1.0e-4
     end
 
     @testset "IndexIVFFlat on the device" begin
-        irng = MersenneTwister(70)
-        d, k, m, nlist = 12, 128, 300, 8
+        # Cover all four dimension dispatch branches (d <= 32, <= 64, <= 128, > 128).
+        for (seed, d) in ((70, 12), (71, 48), (72, 96), (73, 160))
+            irng = MersenneTwister(seed)
+            k, m, nlist = 32, 48, 4
+            Ci = randn(irng, Float32, d, k)
+            Xi = randn(irng, Float32, d, m)
+            exact_l, exact_d = assign(Ci, Xi)
+            idx = IndexIVFFlat(
+                DEVICE.array(Ci), nlist; nprobe = nlist, rng = MersenneTwister(1)
+            )
+            dl, dd = assign(idx, DEVICE.array(Xi))
+            @test dl isa DeviceArray{Int} && dd isa DeviceArray{Float32}
+            @test Array(dl) == exact_l
+            @test Array(dd) ≈ exact_d rtol = 1.0f-4
+            l1, d1, l2, d2 = EMeans.search_2nn(idx, DEVICE.array(Xi))
+            hidx = IndexIVFFlat(Array(idx.coarse_centers); nprobe = nlist)
+            EMeans.add!(hidx, Ci)
+            hl1, hd1, hl2, hd2 = EMeans.search_2nn(hidx, Xi)
+            @test Array(l1) == hl1 && Array(l2) == hl2
+            @test Array(d1) ≈ hd1 rtol = 1.0f-4
+            @test Array(d2) ≈ hd2 rtol = 1.0f-4
+        end
+
+        # Chunked search, non-contiguous view, rebuild via add!, and Float64.
+        irng = MersenneTwister(74)
+        d, k, m, nlist = 16, 128, 250, 8
         Ci = randn(irng, Float32, d, k)
         Xi = randn(irng, Float32, d, m)
-        exact_l, exact_d = assign(Ci, Xi)
+        Xi_dev = DEVICE.array(Xi)
         idx = IndexIVFFlat(DEVICE.array(Ci), nlist; nprobe = nlist, rng = MersenneTwister(1))
-        dl, dd = assign(idx, DEVICE.array(Xi))
-        @test dl isa DeviceArray{Int} && dd isa DeviceArray{Float32}
-        @test Array(dl) == exact_l
-        @test Array(dd) ≈ exact_d rtol = 1.0f-4
-        l1, d1, l2, d2 = EMeans.search_2nn(idx, DEVICE.array(Xi))
-        hidx = IndexIVFFlat(Array(idx.coarse_centers); nprobe = nlist)
-        EMeans.add!(hidx, Ci)
-        hl1, hd1, hl2, hd2 = EMeans.search_2nn(hidx, Xi)
-        @test Array(l1) == hl1 && Array(l2) == hl2
-        @test Array(d1) ≈ hd1 rtol = 1.0f-4
-        @test Array(d2) ≈ hd2 rtol = 1.0f-4
+        cl, cd = assign(idx, Xi_dev; chunk_size = 70)
+        exact_l, exact_d = assign(Ci, Xi)
+        @test Array(cl) == exact_l
+        @test Array(cd) ≈ exact_d rtol = 1.0f-4
+        vl, vd = assign(idx, view(Xi_dev, :, 1:2:m))
+        @test Array(vl) == exact_l[1:2:m]
+        @test Array(vd) ≈ exact_d[1:2:m] rtol = 1.0f-4
+        Ci2 = randn(irng, Float32, d, k)
+        EMeans.add!(idx, DEVICE.array(Ci2))
+        rl, rd = assign(idx, Xi_dev)
+        exact_l2, exact_d2 = assign(Ci2, Xi)
+        @test Array(rl) == exact_l2
+        @test Array(rd) ≈ exact_d2 rtol = 1.0f-4
+        if DEVICE.float64
+            idx64 = IndexIVFFlat(
+                DEVICE.array(Float64.(Ci)), nlist; nprobe = nlist, rng = MersenneTwister(1)
+            )
+            l64, d64 = assign(idx64, DEVICE.array(Float64.(Xi)))
+            @test l64 isa DeviceArray{Int} && d64 isa DeviceArray{Float64}
+            @test Array(l64) == exact_l
+            @test Array(d64) ≈ assign(Float64.(Ci), Float64.(Xi))[2] rtol = 1.0e-12
+        end
     end
 end

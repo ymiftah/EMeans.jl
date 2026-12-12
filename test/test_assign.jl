@@ -78,6 +78,7 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
     @testset "invalid arguments" begin
         @test_throws DimensionMismatch assign(C, randn(Float32, 6, 10))
         @test_throws ArgumentError assign(C, X; chunk_size = 0)
+        @test_throws ArgumentError assign(C, X; centroid_block = 0)
         # A point with a NaN has no nearest centroid; nor has one with an
         # infinite value, whose distance is not a number.
         for value in (NaN32, Inf32)
