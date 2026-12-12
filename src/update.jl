@@ -26,26 +26,26 @@ function apply_statistics!(st::EmeansState{T}, alpha::Float64) where {T}
         st.batch_sums,
         st.batch_counts,
         alpha;
-        pass_sums=st.pass_sums,
-        removal=st.removal,
-        batch_removal=st.batch_removal,
-        zero_batch=true,
+        pass_sums = st.pass_sums,
+        removal = st.removal,
+        batch_removal = st.batch_removal,
+        zero_batch = true,
     )
     return nothing
 end
 
 function ema_update!(
-    ::AssignWorkspace{T},
-    centers::Matrix{T},
-    usage::Vector{T},
-    sums::Matrix,
-    counts::Vector,
-    alpha::Float64;
-    pass_sums=nothing,
-    removal=nothing,
-    batch_removal=nothing,
-    zero_batch::Bool=false,
-) where {T}
+        ::AssignWorkspace{T},
+        centers::Matrix{T},
+        usage::Vector{T},
+        sums::Matrix,
+        counts::Vector,
+        alpha::Float64;
+        pass_sums = nothing,
+        removal = nothing,
+        batch_removal = nothing,
+        zero_batch::Bool = false,
+    ) where {T}
     decay = T(1.0 - alpha)
     a = T(alpha)
     if removal !== nothing && batch_removal !== nothing
@@ -116,13 +116,13 @@ function update_axes!(st::EmeansState{T}, alpha::Float64, decay::Float64) where 
 end
 
 function axes_update!(
-    ::AssignWorkspace{T},
-    stats::Matrix{T},
-    batch::Matrix{T},
-    cluster_axes::Matrix{T},
-    counts::Vector,
-    weight::Float64,
-) where {T}
+        ::AssignWorkspace{T},
+        stats::Matrix{T},
+        batch::Matrix{T},
+        cluster_axes::Matrix{T},
+        counts::Vector,
+        weight::Float64,
+    ) where {T}
     w = T(weight)
     @inbounds for j in eachindex(counts)
         counts[j] > 0 || continue

@@ -12,20 +12,20 @@ to cluster `j`, `Q` their mean, `lo = lower_factor · Q` and
     b_j = μ_j − λ_j
 """
 function band_step!(
-    lam::Vector{T},
-    mu::Vector{T},
-    bias::Vector{T},
-    counts::AbstractVector{<:Real},
-    eta::Real,
-    lower_factor::Real=1.0,
-    upper_factor::Real=1.0,
-) where {T}
+        lam::Vector{T},
+        mu::Vector{T},
+        bias::Vector{T},
+        counts::AbstractVector{<:Real},
+        eta::Real,
+        lower_factor::Real = 1.0,
+        upper_factor::Real = 1.0,
+    ) where {T}
     share = sum(counts) / length(counts)
     lower = lower_factor * share
     upper = upper_factor * share
     @inbounds for j in eachindex(bias)
-        hi = (counts[j] - upper) / max(upper, 1e-6)
-        lo = (lower - counts[j]) / max(lower, 1e-6)
+        hi = (counts[j] - upper) / max(upper, 1.0e-6)
+        lo = (lower - counts[j]) / max(lower, 1.0e-6)
         lam[j] = max(lam[j] + T(eta * hi), zero(T))
         mu[j] = max(mu[j] + T(eta * lo), zero(T))
         bias[j] = mu[j] - lam[j]
@@ -59,13 +59,13 @@ is dead when its mass is below `threshold` times the mean mass.
   they are the live clusters of largest mass, ties to the lower index.
 """
 function balanced_revival_plan(
-    usage::Vector{T},
-    bias::Vector{T},
-    threshold::Real,
-    quantile::Union{Nothing,Real},
-    donor_rule::Symbol,
-    rng::AbstractRNG,
-) where {T}
+        usage::Vector{T},
+        bias::Vector{T},
+        threshold::Real,
+        quantile::Union{Nothing, Real},
+        donor_rule::Symbol,
+        rng::AbstractRNG,
+    ) where {T}
     k = length(usage)
     limit = sum(usage) * T(threshold) / T(k)
     dead = usage .< limit
@@ -99,7 +99,7 @@ function proportional_donors(weights::Vector, receivers::BitVector, rng::Abstrac
         uniform = max(rand(rng), floatmin(Float64))
         return log(Float64(weights[j])) - log(-log(uniform))
     end
-    chosen = partialsortperm(keys, 1:nsplit; rev=true)
+    chosen = partialsortperm(keys, 1:nsplit; rev = true)
     return candidates[chosen], findall(receivers)[1:nsplit]
 end
 
@@ -107,7 +107,7 @@ function largest_donors(weights::Vector, receivers::BitVector, dead::BitVector)
     candidates = findall(j -> !dead[j] && weights[j] > 0, eachindex(weights))
     nsplit = min(count(receivers), length(candidates))
     nsplit == 0 && return Int[], Int[]
-    sort!(candidates; by=j -> -weights[j], alg=MergeSort)
+    sort!(candidates; by = j -> -weights[j], alg = MergeSort)
     return candidates[1:nsplit], findall(receivers)[1:nsplit]
 end
 

@@ -17,14 +17,14 @@ include("../helpers.jl")
 
 Metal.allowscalar(false)
 
-storage(S) = A -> MtlArray{eltype(A),ndims(A),S}(A)
+storage(S) = A -> MtlArray{eltype(A), ndims(A), S}(A)
 
 # Private storage is invisible to the host; shared storage (Metal's default)
 # is what a user gets without a preference. Not `const`: it is set twice.
 for (name, S) in
     (("Metal private", Metal.PrivateStorage), ("Metal shared", Metal.SharedStorage))
     global DEVICE = (
-        name, array=storage(S), type=MtlArray, backend=Metal.MetalBackend(), float64=false
+        name, array = storage(S), type = MtlArray, backend = Metal.MetalBackend(), float64 = false,
     )
     @testset "EMeans.jl on $name" begin
         include("../test_backends.jl")

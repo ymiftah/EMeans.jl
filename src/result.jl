@@ -33,8 +33,8 @@ after it, and `counts` counts only those.
 type.
 """
 struct EmeansResult{
-    C<:AbstractMatrix{<:AbstractFloat},A<:Union{Nothing,AbstractVector{Int}}
-} <: ClusteringResult
+        C <: AbstractMatrix{<:AbstractFloat}, A <: Union{Nothing, AbstractVector{Int}},
+    } <: ClusteringResult
     centers::C
     assignments::A
     counts::Vector{Int}
@@ -69,7 +69,7 @@ Assign each column of `X` to its nearest centroid of `r`. For a spherical
 result, the second output holds inner products, where higher is closer.
 """
 function assign(r::EmeansResult, X::AbstractMatrix{<:Real}; kwargs...)
-    return assign(r.centers, X; spherical=r.spherical, kwargs...)
+    return assign(r.centers, X; spherical = r.spherical, kwargs...)
 end
 
 """

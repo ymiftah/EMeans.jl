@@ -16,7 +16,7 @@ include("../helpers.jl")
 CUDA.allowscalar(false)
 
 const DEVICE = (
-    name="CUDA", array=CuArray, type=CuArray, backend=CUDA.CUDABackend(), float64=true
+    name = "CUDA", array = CuArray, type = CuArray, backend = CUDA.CUDABackend(), float64 = true,
 )
 
 @testset "EMeans.jl on CUDA" begin

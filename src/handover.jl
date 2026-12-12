@@ -11,7 +11,7 @@ pass in visiting order, from 1.
 mutable struct Handover
     done::Int
     const moved_at::Vector{Int}
-    const events::Vector{NTuple{3,Int}}
+    const events::Vector{NTuple{3, Int}}
 end
 
-Handover(k::Integer) = Handover(0, zeros(Int, k), NTuple{3,Int}[])
+Handover(k::Integer) = Handover(0, zeros(Int, k), NTuple{3, Int}[])

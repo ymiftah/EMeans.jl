@@ -76,7 +76,7 @@ When data does not fit in memory, drive training with [`BalancedEmeansState`](@r
 n, d, k = 5_000, 8, 16
 Z = randn(MersenneTwister(1), Float32, d, n)
 st = BalancedEmeansState(d, k, n; nepochs=4, rng=MersenneTwister(2))
-begin!(st, Z[:, 1:k])
+EMeans.begin!(st, Z[:, 1:k])
 
 plan = st.recipe
 shuffler = MersenneTwister(3)
@@ -84,11 +84,11 @@ for _ in 1:plan.nepochs
     order = randperm(shuffler, n)
     for s in 1:plan.steps_per_pass
         batch = Z[:, order[((s - 1) * plan.batch_size + 1):(s * plan.batch_size)]]
-        step!(st, batch)
+        EMeans.step!(st, batch)
     end
-    end_epoch!(st)
+    EMeans.end_epoch!(st)
 end
-centers = finalize!(st)
+centers = EMeans.finalize!(st)
 size(centers), size(st.bias)
 ```
 

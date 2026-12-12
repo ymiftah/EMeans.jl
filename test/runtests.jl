@@ -17,7 +17,7 @@ include("helpers.jl")
 # type; test/metal/runtests.jl runs the same tests on Metal.
 using JLArrays: JLArray, JLBackend
 const DEVICE = (
-    name="JLArrays", array=JLArray, type=JLArray, backend=JLBackend(), float64=true
+    name = "JLArrays", array = JLArray, type = JLArray, backend = JLBackend(), float64 = true,
 )
 
 # EMEANS_TEST_GROUP selects what runs: "all" (the default), "core" (the test

@@ -28,16 +28,16 @@ Returns the number of points handled by each rule: `second`, `searched`,
 `twins`.
 """
 function handover_finish!(
-    st::EmeansState{T},
-    X::AbstractMatrix,
-    order::AbstractVector{<:Integer},
-    rows::Integer,
-    labels::AbstractVector{Int},
-    second::AbstractVector{<:Integer},
-) where {T}
+        st::EmeansState{T},
+        X::AbstractMatrix,
+        order::AbstractVector{<:Integer},
+        rows::Integer,
+        labels::AbstractVector{Int},
+        second::AbstractVector{<:Integer},
+    ) where {T}
     h = st.handover
     st.handover = nothing
-    (h === nothing || isempty(h.events)) && return (second=0, searched=0, twins=0)
+    (h === nothing || isempty(h.events)) && return (second = 0, searched = 0, twins = 0)
     moved_at = h.moved_at
     ws = st.workspace
     chunk = chunk_length(ws)
@@ -65,7 +65,7 @@ function handover_finish!(
         for first in 1:chunk:length(search)
             len = min(chunk, length(search) - first + 1)
             load_points!(ws, X, search, first, len)
-            assign_block!(ws, len, current, st.center_norms; raw=st.spherical)
+            assign_block!(ws, len, current, st.center_norms; raw = st.spherical)
             copyto!(found, 1, labels_host(ws), 1, len)
             for i in 1:len
                 labels[search[first + i - 1]] = found[i]
@@ -122,13 +122,13 @@ function handover_finish!(
         stale[i] && (rebuild[labels[i]] = true)
     end
     rebuild_closing_sums!(st, X, order, rows, labels, rebuild)
-    return (second=handed, searched=length(search), twins=twins)
+    return (second = handed, searched = length(search), twins = twins)
 end
 
 "Recompute the closing sums and counts of the centroids flagged in `rebuild`."
 function rebuild_closing_sums!(
-    st::EmeansState{T}, X, order, rows, labels, rebuild
-) where {T}
+        st::EmeansState{T}, X, order, rows, labels, rebuild
+    ) where {T}
     counts = st.pass_counts
     ws = st.workspace
     flagged = findall(rebuild)
@@ -148,7 +148,7 @@ function rebuild_closing_sums!(
         end
         set_labels!(ws, part_labels, len)
         accumulate_loaded!(
-            ws, len, pass_sums, ignored, nothing, st.centers, nothing, nothing; tally=false
+            ws, len, pass_sums, ignored, nothing, st.centers, nothing, nothing; tally = false
         )
     end
     return nothing

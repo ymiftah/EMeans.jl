@@ -21,17 +21,17 @@ Each task owns a range of labels, so no two tasks write the same column and
 the result does not depend on the number of threads.
 """
 function accumulate_block!(
-    sums::Matrix,
-    counts::Vector,
-    axis_sums::Union{Nothing,Matrix},
-    rows::AbstractMatrix,
-    labels::AbstractVector{Int},
-    centers::Matrix,
-    cluster_axes::Union{Nothing,Matrix},
-    removal::Union{Nothing,Vector}=nothing,
-    distances::Union{Nothing,AbstractVector}=nothing,
-    second_distances::Union{Nothing,AbstractVector}=nothing,
-)
+        sums::Matrix,
+        counts::Vector,
+        axis_sums::Union{Nothing, Matrix},
+        rows::AbstractMatrix,
+        labels::AbstractVector{Int},
+        centers::Matrix,
+        cluster_axes::Union{Nothing, Matrix},
+        removal::Union{Nothing, Vector} = nothing,
+        distances::Union{Nothing, AbstractVector} = nothing,
+        second_distances::Union{Nothing, AbstractVector} = nothing,
+    )
     k = length(counts)
     m = length(labels)
     ntasks = m * size(rows, 1) > PARALLEL_THRESHOLD ? min(Threads.nthreads(), k) : 1
@@ -60,19 +60,19 @@ function accumulate_block!(
 end
 
 function accumulate_range!(
-    sums::Matrix{A},
-    counts::Vector{A},
-    axis_sums,
-    rows::AbstractMatrix{T},
-    labels,
-    centers,
-    cluster_axes,
-    removal,
-    distances,
-    second_distances,
-    lo::Int,
-    hi::Int,
-) where {A,T}
+        sums::Matrix{A},
+        counts::Vector{A},
+        axis_sums,
+        rows::AbstractMatrix{T},
+        labels,
+        centers,
+        cluster_axes,
+        removal,
+        distances,
+        second_distances,
+        lo::Int,
+        hi::Int,
+    ) where {A, T}
     d = size(rows, 1)
     @inbounds for i in eachindex(labels)
         a = labels[i]
@@ -102,16 +102,16 @@ Add the first `len` points of the workspace, with its labels and distances,
 to the batch statistics. `axis_sums` and `removal` may be `nothing`.
 """
 function accumulate_loaded!(
-    ws::AssignWorkspace,
-    len::Integer,
-    sums,
-    counts,
-    axis_sums,
-    centers,
-    cluster_axes,
-    removal;
-    tally::Bool=true,
-)
+        ws::AssignWorkspace,
+        len::Integer,
+        sums,
+        counts,
+        axis_sums,
+        centers,
+        cluster_axes,
+        removal;
+        tally::Bool = true,
+    )
     return accumulate_block!(
         sums,
         counts,

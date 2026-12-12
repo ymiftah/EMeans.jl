@@ -11,9 +11,9 @@ function mixture(rng, d, n, components, spread)
 end
 
 const DATASETS = [
-    (name="mix-d64", d=64, n=200_000, k=1024, components=3000, spread=1.0f0),
-    (name="mix-d32", d=32, n=500_000, k=256, components=1000, spread=1.5f0),
-    (name="mix-d128", d=128, n=100_000, k=4096, components=10_000, spread=0.7f0),
+    (name = "mix-d64", d = 64, n = 200_000, k = 1024, components = 3000, spread = 1.0f0),
+    (name = "mix-d32", d = 32, n = 500_000, k = 256, components = 1000, spread = 1.5f0),
+    (name = "mix-d128", d = 128, n = 100_000, k = 4096, components = 10_000, spread = 0.7f0),
 ]
 
 "Best time of `repeats` runs of `f`, and the last result."

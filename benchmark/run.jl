@@ -27,7 +27,7 @@ function main(outdir)
     println(results, "dataset\tmethod\tseconds\tsse\tspread")
     println(recipes, "dataset\td\tn\tk\tmethod\tnepochs\tbatch_size\talpha0")
     function report(dataset, method, seconds, value, sizes)
-        line = join((dataset, method, round(seconds; digits=3), value, sizes), '\t')
+        line = join((dataset, method, round(seconds; digits = 3), value, sizes), '\t')
         println(results, line)
         flush(results)
         return println(line)
@@ -36,7 +36,7 @@ function main(outdir)
     warm = randn(MersenneTwister(0), Float32, 8, 4000)
     emeans(warm, 16)
     emeans_balanced(warm, 16)
-    kmeans(warm, 16; maxiter=2, init=:rand)
+    kmeans(warm, 16; maxiter = 2, init = :rand)
     for data in DATASETS
         (; name, d, n, k) = data
         X = mixture(MersenneTwister(1), d, n, data.components, data.spread)
@@ -44,7 +44,7 @@ function main(outdir)
         init = randperm(MersenneTwister(2), n)[1:k]     # the same points for every method
         for nepochs in (5, 10), law in (:throughput, :quality)
             method = "emeans-$law-$nepochs"
-            recipe = Recipe(n, d, k; nepochs, batch_law=law)
+            recipe = Recipe(n, d, k; nepochs, batch_law = law)
             println(
                 recipes,
                 join(
@@ -52,13 +52,13 @@ function main(outdir)
                 ),
             )
             t, r = timed(2) do
-                return emeans(X, k; nepochs, batch_law=law, init, rng=MersenneTwister(3))
+                return emeans(X, k; nepochs, batch_law = law, init, rng = MersenneTwister(3))
             end
             report(name, method, t, sse(r.centers, X), spread(counts(r)))
         end
         for maxiter in (10, 25)
             t, r = timed(1) do
-                return kmeans(X, k; maxiter, init, tol=0.0)
+                return kmeans(X, k; maxiter, init, tol = 0.0)
             end
             report(
                 name, "Clustering.kmeans-$maxiter", t, sse(r.centers, X), spread(counts(r))
@@ -74,7 +74,7 @@ function main(outdir)
                 ),
             )
             t, r = timed(2) do
-                return emeans_balanced(X, k; init, rng=MersenneTwister(3))
+                return emeans_balanced(X, k; init, rng = MersenneTwister(3))
             end
             labels, distances = assign(r, X)
             sizes = [count(==(j), labels) for j in 1:k]
