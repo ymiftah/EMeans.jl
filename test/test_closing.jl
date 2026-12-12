@@ -115,5 +115,17 @@ end
         )
         @test unlabelled.handover_stats === nothing
         @test unlabelled.centers == plain.centers
+        # Handover enabled with zero last-pass revivals reports all zeros;
+        # non-cost revival modes do not run the handover.
+        no_splits = emeans(
+            X, 40; init = r.centers, nepochs = 1, batch_size = size(X, 2),
+            rng = MersenneTwister(1),
+        )
+        @test no_splits.nsplits == 0
+        @test no_splits.handover_stats == (second = 0, searched = 0, twins = 0)
+        @test emeans(X, 40; nepochs = 1, revival = :none, rng = MersenneTwister(1)).handover_stats ===
+            nothing
+        @test emeans(X, 40; nepochs = 1, revival = 0.1, rng = MersenneTwister(1)).handover_stats ===
+            nothing
     end
 end
