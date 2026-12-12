@@ -90,31 +90,21 @@ host_array(x::AbstractArray) = Array(x)
 
 @kernel function colnorms_kernel!(out, @Const(A))
     tid = @index(Local, Linear)
-    j = @index(Group, Linear)
-    B = @groupsize()[1]
+    j = @uniform @index(Group, Linear)
+    B = @uniform @groupsize()[1]
+    d = @uniform size(A, 1)
     T = eltype(out)
-    smem = @localmem eltype(out) (@groupsize()[1],)
+    s = zero(T)
     @inbounds begin
-        d = size(A, 1)
-        s = zero(T)
         l = tid
         while l <= d
             s += abs2(A[l, j])
             l += B
         end
-        smem[tid] = s
-        @synchronize()
-        stride = B >> 1
-        while stride > 0
-            if tid <= stride
-                smem[tid] += smem[tid + stride]
-            end
-            @synchronize()
-            stride >>= 1
-        end
-        if tid == 1
-            out[j] = smem[1]
-        end
+    end
+    total = @groupreduce(+, s, zero(T))
+    if tid == 1
+        @inbounds out[j] = total
     end
 end
 
@@ -286,29 +276,19 @@ bits_float(::Type{Float64}, b::Int) = reinterpret(Float64, b)
 
 @kernel function block_objective_kernel!(labels, @Const(distances), m::Int)
     tid = @index(Local, Linear)
-    B = @groupsize()[1]
+    B = @uniform @groupsize()[1]
     T = eltype(distances)
-    smem = @localmem eltype(distances) (@groupsize()[1],)
+    s = zero(T)
     @inbounds begin
-        s = zero(T)
         i = tid
         while i <= m
             s += distances[i]
             i += B
         end
-        smem[tid] = s
-        @synchronize()
-        stride = B >> 1
-        while stride > 0
-            if tid <= stride
-                smem[tid] += smem[tid + stride]
-            end
-            @synchronize()
-            stride >>= 1
-        end
-        if tid == 1
-            labels[m + 1] = float_bits(smem[1])
-        end
+    end
+    total = @groupreduce(+, s, zero(T))
+    if tid == 1
+        @inbounds labels[m + 1] = float_bits(total)
     end
 end
 
@@ -749,14 +729,14 @@ end
 
 @kernel function axes_kernel!(stats, batch, cluster_axes, @Const(counts), weight)
     tid = @index(Local, Linear)
-    j = @index(Group, Linear)
-    B = @groupsize()[1]
+    j = @uniform @index(Group, Linear)
+    B = @uniform @groupsize()[1]
+    d = @uniform size(stats, 1)
     T = eltype(stats)
-    smem = @localmem eltype(stats) (@groupsize()[1],)
-    @inbounds begin
-        if counts[j] > 0
-            d = size(stats, 1)
-            local_norm2 = zero(T)
+    active = @uniform @inbounds counts[j] > 0
+    local_norm2 = zero(T)
+    if active
+        @inbounds begin
             l = tid
             while l <= d
                 v = stats[l, j] + weight * batch[l, j]
@@ -765,24 +745,16 @@ end
                 local_norm2 += abs2(v)
                 l += B
             end
-            smem[tid] = local_norm2
-            @synchronize()
-            stride = B >> 1
-            while stride > 0
-                if tid <= stride
-                    smem[tid] += smem[tid + stride]
-                end
-                @synchronize()
-                stride >>= 1
-            end
-            norm2 = smem[1]
-            if norm2 > 0
-                inverse = one(T) / sqrt(norm2)
-                l = tid
-                while l <= d
-                    cluster_axes[l, j] = stats[l, j] * inverse
-                    l += B
-                end
+        end
+    end
+    norm2 = @groupreduce(+, local_norm2, zero(T))
+    if active && norm2 > 0
+        inverse = one(T) / sqrt(norm2)
+        @inbounds begin
+            l = tid
+            while l <= d
+                cluster_axes[l, j] = stats[l, j] * inverse
+                l += B
             end
         end
     end

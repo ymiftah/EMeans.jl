@@ -9,7 +9,7 @@ Main entry points: [`emeans`](@ref), [`emeans_balanced`](@ref), and [`assign`](@
 module EMeans
 
 using LinearAlgebra: mul!, norm
-using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @localmem, @synchronize, @groupsize
+using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @groupsize, @uniform, @groupreduce
 using Random: Random, AbstractRNG
 using Statistics: median
 using Clustering:
