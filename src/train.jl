@@ -65,23 +65,23 @@ labels, distances = assign(r, rand(Float32, 64, 1000))
 ```
 """
 function emeans(
-    X::AbstractMatrix{<:Real},
-    k::Integer;
-    nepochs::Real=5,
-    batch_law::Symbol=:auto,
-    batch_size::Union{Nothing,Integer}=nothing,
-    alpha0::Union{Nothing,Real}=nothing,
-    init=:rand,
-    revival::Union{Symbol,Real}=:cost,
-    spherical::Bool=false,
-    max_points_per_centroid::Union{Nothing,Integer}=nothing,
-    capture_assignments::Bool=true,
-    closing_handover::Bool=true,
-    chunk_size::Union{Nothing,Integer}=nothing,
-    rng::AbstractRNG=Random.default_rng(),
-    display::Symbol=:none,
-    kernels::Bool=false,
-)
+        X::AbstractMatrix{<:Real},
+        k::Integer;
+        nepochs::Real = 5,
+        batch_law::Symbol = :auto,
+        batch_size::Union{Nothing, Integer} = nothing,
+        alpha0::Union{Nothing, Real} = nothing,
+        init = :rand,
+        revival::Union{Symbol, Real} = :cost,
+        spherical::Bool = false,
+        max_points_per_centroid::Union{Nothing, Integer} = nothing,
+        capture_assignments::Bool = true,
+        closing_handover::Bool = true,
+        chunk_size::Union{Nothing, Integer} = nothing,
+        rng::AbstractRNG = Random.default_rng(),
+        display::Symbol = :none,
+        kernels::Bool = false,
+    )
     X = one_based(X)
     d, n = size(X)
     1 <= k <= n ||
@@ -102,9 +102,9 @@ function emeans(
         alpha0,
         revival,
         chunk_size,
-        eltype=T,
-        rng=Random.Xoshiro(rand(rng, UInt64)),
-        backend=KA.get_backend(X),
+        eltype = T,
+        rng = Random.Xoshiro(rand(rng, UInt64)),
+        backend = KA.get_backend(X),
         kernels,
         spherical,
     )
@@ -116,15 +116,15 @@ end
 # The training loop, behind a function barrier: it is compiled for the concrete
 # type of the state, which `emeans` cannot infer from its keywords.
 function train!(
-    st::EmeansState,
-    X::AbstractMatrix{<:Real},
-    initial,
-    subset::Union{Nothing,Vector{Int}},
-    rng::AbstractRNG,
-    capture_assignments::Bool,
-    closing_handover::Bool,
-    display::Symbol,
-)
+        st::EmeansState,
+        X::AbstractMatrix{<:Real},
+        initial,
+        subset::Union{Nothing, Vector{Int}},
+        rng::AbstractRNG,
+        capture_assignments::Bool,
+        closing_handover::Bool,
+        display::Symbol,
+    )
     n = size(X, 2)
     begin!(st, initial)
     recipe = st.recipe
@@ -223,7 +223,7 @@ function initial_centers(init::AbstractVector{<:Integer}, X, k, rng)
     return X[:, init]
 end
 
-function initial_centers(init::Union{Symbol,SeedingAlgorithm}, X, k, rng)
+function initial_centers(init::Union{Symbol, SeedingAlgorithm}, X, k, rng)
     return X[:, initseeds(init, X, k; rng)]
 end
 
@@ -232,7 +232,7 @@ function print_header(recipe::Recipe)
     println(
         "e-means: $(recipe.n) points in dimension $(recipe.d), $(recipe.k) clusters, ",
         "$(recipe.nepochs) passes (batch $(recipe.batch_size), ",
-        "alpha0 $(round(recipe.alpha0; sigdigits=3)), $law)",
+        "alpha0 $(round(recipe.alpha0; sigdigits = 3)), $law)",
     )
     return nothing
 end
@@ -240,8 +240,8 @@ end
 function print_epoch(recipe::Recipe, epoch::Integer, stat::EpochStats)
     println(
         "  pass $epoch / $(length(recipe.epoch_rows)) ",
-        "($(recipe.epoch_rows[epoch]) points, $(round(stat.time; digits=2)) s): ",
-        "objective=$(stat.objective), imbalance=$(round(stat.imbalance; digits=3)), ",
+        "($(recipe.epoch_rows[epoch]) points, $(round(stat.time; digits = 2)) s): ",
+        "objective=$(stat.objective), imbalance=$(round(stat.imbalance; digits = 3)), ",
         "splits=$(stat.nsplits)",
     )
     return nothing
@@ -250,7 +250,7 @@ end
 function print_summary(result::EmeansResult)
     stat = last(result.stats)
     println(
-        "e-means finished in $(round(stat.time; digits=2)) s: last-pass objective ",
+        "e-means finished in $(round(stat.time; digits = 2)) s: last-pass objective ",
         "$(stat.objective), $(result.nsplits) revivals",
     )
     return nothing

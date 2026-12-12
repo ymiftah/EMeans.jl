@@ -30,13 +30,13 @@ const AUTO_QUALITY_MAX_D = 16
 
 # Batch law B = C * k^b_k * n^b_n * T^b_T (Equation 7), as (C, b_k, b_n, b_T).
 const BATCH_LAWS = (
-    throughput=(0.014486, -0.023788, 1.028066, 0.900220),
-    quality=(0.00181075, -0.023788, 1.028066, 0.900220),
+    throughput = (0.014486, -0.023788, 1.028066, 0.90022),
+    quality = (0.00181075, -0.023788, 1.028066, 0.90022),
 )
 
 # Step law alpha0 = C * k^a_k * B^a_B * n^a_n * T^a_T (Equation 6),
 # as (C, a_k, a_B, a_n, a_T).
-const ALPHA_LAW = (1.1171, -0.5596, 0.9644, -0.4310, -0.1379)
+const ALPHA_LAW = (1.1171, -0.5596, 0.9644, -0.431, -0.1379)
 
 """
     round_power_of_two(value) -> Int
@@ -59,7 +59,7 @@ Initial EMA step for a batch size, clamped to `[1e-4, 1]`.
 function step_law(n::Integer, k::Integer, nepochs::Real, batch_size::Integer)
     c, a_k, a_b, a_n, a_t = ALPHA_LAW
     alpha0 = c * float(k)^a_k * float(batch_size)^a_b * float(n)^a_n * float(nepochs)^a_t
-    return clamp(alpha0, 1e-4, 1.0)
+    return clamp(alpha0, 1.0e-4, 1.0)
 end
 
 """
@@ -117,8 +117,8 @@ EMA step at 0-based `step`: a cosine from `alpha0` down to
 `min_factor * alpha0` at `total_steps`.
 """
 function scheduled_alpha(
-    alpha0::Real, step::Integer, total_steps::Integer; min_factor::Real=ALPHA_MIN_FACTOR
-)
+        alpha0::Real, step::Integer, total_steps::Integer; min_factor::Real = ALPHA_MIN_FACTOR
+    )
     fraction = min(step, total_steps) / max(1, total_steps)
     cosine = 0.5 * (1.0 + cos(π * fraction))
     return alpha0 * (min_factor + (1.0 - min_factor) * cosine)
@@ -148,7 +148,7 @@ struct Recipe
     d::Int
     k::Int
     nepochs::Float64
-    batch_law::Union{Symbol,Nothing}
+    batch_law::Union{Symbol, Nothing}
     batch_size::Int
     alpha0::Float64
     alpha0_given::Bool
@@ -169,14 +169,14 @@ only capped at `n`). The initial step comes from the step law at that batch
 size unless `alpha0` is given.
 """
 function Recipe(
-    n::Integer,
-    d::Integer,
-    k::Integer;
-    nepochs::Real=5,
-    batch_law::Symbol=:auto,
-    batch_size::Union{Nothing,Integer}=nothing,
-    alpha0::Union{Nothing,Real}=nothing,
-)
+        n::Integer,
+        d::Integer,
+        k::Integer;
+        nepochs::Real = 5,
+        batch_law::Symbol = :auto,
+        batch_size::Union{Nothing, Integer} = nothing,
+        alpha0::Union{Nothing, Real} = nothing,
+    )
     n >= 1 || throw(ArgumentError("n must be positive, got $n"))
     d >= 1 || throw(ArgumentError("d must be positive, got $d"))
     k >= 1 || throw(ArgumentError("k must be positive, got $k"))
@@ -225,6 +225,6 @@ EMA step of `recipe` at 0-based `step`.
 """
 function scheduled_alpha(recipe::Recipe, step::Integer)
     return scheduled_alpha(
-        recipe.alpha0, step, recipe.total_steps; min_factor=recipe.alpha_min_factor
+        recipe.alpha0, step, recipe.total_steps; min_factor = recipe.alpha_min_factor
     )
 end

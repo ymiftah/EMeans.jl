@@ -3,7 +3,7 @@
 # These functions work on the labels and scores of one batch, on the host.
 
 "Scratch buffers for the capacity cap on the host."
-struct CapWorkspace{T<:AbstractFloat}
+struct CapWorkspace{T <: AbstractFloat}
     counts::Vector{Int}
     starts::Vector{Int}
     next::Vector{Int}
@@ -43,12 +43,12 @@ label_counts(codes::AbstractVector{Int}, k::Integer) = label_counts!(zeros(Int, 
 
 "In-place grouping of `codes` by label into `order` and `starts` using `next`."
 function group_positions!(
-    order::Vector{Int},
-    starts::Vector{Int},
-    next::Vector{Int},
-    codes::AbstractVector{Int},
-    counts::Vector{Int},
-)
+        order::Vector{Int},
+        starts::Vector{Int},
+        next::Vector{Int},
+        codes::AbstractVector{Int},
+        counts::Vector{Int},
+    )
     k = length(counts)
     starts[1] = 1
     @inbounds for j in 1:k
@@ -92,14 +92,14 @@ earlier position); the others take their runner-up: `codes` is updated and
 above the cap; the repair rounds handle that.
 """
 function cap_first_pass!(
-    codes::AbstractVector{Int},
-    moved::AbstractVector{Bool},
-    margin::AbstractVector,
-    second::AbstractVector{Int},
-    cap::Integer,
-    k::Integer,
-    ws::Union{Nothing,CapWorkspace}=nothing,
-)
+        codes::AbstractVector{Int},
+        moved::AbstractVector{Bool},
+        margin::AbstractVector,
+        second::AbstractVector{Int},
+        cap::Integer,
+        k::Integer,
+        ws::Union{Nothing, CapWorkspace} = nothing,
+    )
     fill!(moved, false)
     counts = ws === nothing ? label_counts(codes, k) : label_counts!(ws.counts, codes)
     maximum(counts) > cap || return 0
@@ -112,7 +112,7 @@ function cap_first_pass!(
     for j in 1:k
         counts[j] > cap || continue
         group = view(order, starts[j]:(starts[j + 1] - 1))
-        sort!(group; by=i -> -margin[i], alg=MergeSort)
+        sort!(group; by = i -> -margin[i], alg = MergeSort)
         for i in view(group, (cap + 1):length(group))
             moved[i] = true
             codes[i] = second[i]
@@ -133,14 +133,14 @@ the clusters holding at least `cap` points, which the evicted points must
 avoid.
 """
 function cap_round_evict!(
-    full::AbstractVector{Bool},
-    codes::AbstractVector{Int},
-    arrived::AbstractVector{Bool},
-    score::AbstractVector{T},
-    cap::Integer,
-    k::Integer,
-    ws::Union{Nothing,CapWorkspace}=nothing,
-) where {T}
+        full::AbstractVector{Bool},
+        codes::AbstractVector{Int},
+        arrived::AbstractVector{Bool},
+        score::AbstractVector{T},
+        cap::Integer,
+        k::Integer,
+        ws::Union{Nothing, CapWorkspace} = nothing,
+    ) where {T}
     counts = ws === nothing ? label_counts(codes, k) : label_counts!(ws.counts, codes)
     full .= counts .>= cap
     evicted = ws === nothing ? Int[] : empty!(ws.evicted)
@@ -153,7 +153,7 @@ function cap_round_evict!(
     for j in 1:k
         counts[j] > cap || continue
         group = view(order, starts[j]:(starts[j + 1] - 1))
-        sort!(group; by=i -> (arrived[i], arrived[i] ? score[i] : zero(T)), alg=MergeSort)
+        sort!(group; by = i -> (arrived[i], arrived[i] ? score[i] : zero(T)), alg = MergeSort)
         append!(evicted, view(group, (cap + 1):length(group)))
     end
     return sort!(evicted)

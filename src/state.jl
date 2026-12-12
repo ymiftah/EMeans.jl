@@ -25,10 +25,10 @@ What [`accumulate!`](@ref) returns: the number of points accumulated so far
 for the current batch, their objective, and the labels of the points of the
 last call. The sums and counts stay in the [`EmeansState`](@ref).
 """
-struct BatchStats
+struct BatchStats{L <: Union{Nothing, Vector{Int}}}
     n::Int
     objective::Float64
-    labels::Union{Nothing,Vector{Int}}
+    labels::L
 end
 
 """
@@ -67,19 +67,19 @@ the last call to `update!`. The caller loads and shuffles the points.
 - `rng`: random number generator for revivals.
 """
 mutable struct EmeansState{
-    T<:AbstractFloat,
-    A<:AbstractFloat,
-    R<:AbstractRNG,
-    B,
-    M<:AbstractMatrix{T},
-    V<:AbstractVector{T},
-    MA<:AbstractMatrix{A},
-    VA<:AbstractVector{A},
-    W<:AbstractWorkspace{T},
-    AX<:Union{Nothing,M},
-    RM<:Union{Nothing,V},
-    UC<:Union{Nothing,M},
-}
+        T <: AbstractFloat,
+        A <: AbstractFloat,
+        R <: AbstractRNG,
+        B,
+        M <: AbstractMatrix{T},
+        V <: AbstractVector{T},
+        MA <: AbstractMatrix{A},
+        VA <: AbstractVector{A},
+        W <: AbstractWorkspace{T},
+        AX <: Union{Nothing, M},
+        RM <: Union{Nothing, V},
+        UC <: Union{Nothing, M},
+    }
     const recipe::Recipe
     const revival::Symbol                # :cost, :mass or :none
     const unused_threshold::Float64      # mass rule only
@@ -105,7 +105,7 @@ mutable struct EmeansState{
     pending::Int
     # Totals of the current pass. The counts live on the host.
     const pass_counts::Vector{Float64}
-    pass_sums::Union{Nothing,M}          # last pass only, for the closing mean
+    pass_sums::Union{Nothing, M}          # last pass only, for the closing mean
     objective::Float64
     # Progress.
     phase::Symbol                        # :new, :running or :done
@@ -118,7 +118,7 @@ mutable struct EmeansState{
     const stats::Vector{EpochStats}
     const workspace::W
     # Set by `emeans` for the last pass, when it repairs labels after revivals.
-    handover::Union{Nothing,Handover}
+    handover::Union{Nothing, Handover}
     # Spherical mode: unit directions of the centroids, refreshed on demand.
     const spherical::Bool
     const unit_centers::UC
@@ -126,21 +126,21 @@ mutable struct EmeansState{
 end
 
 function EmeansState(
-    d::Integer,
-    k::Integer,
-    n::Integer;
-    nepochs::Real=5,
-    batch_law::Symbol=:auto,
-    batch_size::Union{Nothing,Integer}=nothing,
-    alpha0::Union{Nothing,Real}=nothing,
-    revival::Union{Symbol,Real}=:cost,
-    chunk_size::Union{Nothing,Integer}=nothing,
-    eltype::Type{<:AbstractFloat}=Float32,
-    rng::AbstractRNG=Random.default_rng(),
-    backend=KA.CPU(),
-    kernels::Bool=false,
-    spherical::Bool=false,
-)
+        d::Integer,
+        k::Integer,
+        n::Integer;
+        nepochs::Real = 5,
+        batch_law::Symbol = :auto,
+        batch_size::Union{Nothing, Integer} = nothing,
+        alpha0::Union{Nothing, Real} = nothing,
+        revival::Union{Symbol, Real} = :cost,
+        chunk_size::Union{Nothing, Integer} = nothing,
+        eltype::Type{<:AbstractFloat} = Float32,
+        rng::AbstractRNG = Random.default_rng(),
+        backend = KA.CPU(),
+        kernels::Bool = false,
+        spherical::Bool = false,
+    )
     T = eltype
     T in (Float32, Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
     recipe = Recipe(n, d, k; nepochs, batch_law, batch_size, alpha0)
@@ -154,7 +154,7 @@ function EmeansState(
     batch_sums = zeros_like(A, d, k)
     batch_counts = zeros_like(A, k)
     workspace = make_workspace(
-        T, backend, kernels, d, k, chunk_size; max_points=recipe.batch_size
+        T, backend, kernels, d, k, chunk_size; max_points = recipe.batch_size
     )
     cluster_axes = track ? to_backend(backend, random_unit_columns(rng, T, d, k)) : nothing
     removal = cost ? zeros_like(T, k) : nothing
@@ -282,7 +282,7 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(initial_centers)), " *
-            "expected $(size(st.centers))",
+                "expected $(size(st.centers))",
         ),
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
@@ -310,7 +310,7 @@ function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
     KA.get_backend(X) == st.backend || throw(
         ArgumentError(
             "the batch is on $(KA.get_backend(X)), the model on $(st.backend); " *
-            "move the batch first",
+                "move the batch first",
         ),
     )
     labels = Vector{Int}(undef, size(X, 2))
@@ -324,12 +324,12 @@ Accumulate the columns `index` of `X`. With `labels_out`, write the label of
 centroid (cost-based revival only).
 """
 function accumulate_points!(
-    st::EmeansState,
-    X::AbstractMatrix,
-    index,
-    labels_out::Union{Nothing,AbstractVector},
-    second_out::Union{Nothing,AbstractVector}=nothing,
-)
+        st::EmeansState,
+        X::AbstractMatrix,
+        index,
+        labels_out::Union{Nothing, AbstractVector},
+        second_out::Union{Nothing, AbstractVector} = nothing,
+    )
     st.epoch <= length(st.recipe.epoch_rows) ||
         throw(ArgumentError("all passes are complete; call finalize!"))
     m = length(index)
@@ -338,7 +338,7 @@ function accumulate_points!(
     st.pending + m <= expected || throw(
         ArgumentError(
             "the batch would hold $(st.pending + m) points, more than the " *
-            "$expected expected",
+                "$expected expected",
         ),
     )
     if st.pending == 0
@@ -357,7 +357,7 @@ function accumulate_points!(
         for first in 1:chunk:m
             len = min(chunk, m - first + 1)
             load_points!(ws, X, index, first, len)
-            assign_block!(ws, len, centers, st.center_norms; second=cost, raw=st.spherical)
+            assign_block!(ws, len, centers, st.center_norms; second = cost, raw = st.spherical)
             # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
             st.batch_objective +=
                 block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
@@ -446,7 +446,7 @@ function end_epoch!(st::EmeansState)
     (st.epoch_points == rows && st.pending == 0) || throw(
         ArgumentError(
             "the pass received $(st.epoch_points + st.pending) updated or " *
-            "pending points, expected $rows updated",
+                "pending points, expected $rows updated",
         ),
     )
     imbalance = st.recipe.k * sum(abs2, st.pass_counts) / (Float64(rows)^2)

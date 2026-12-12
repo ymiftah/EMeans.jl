@@ -8,7 +8,7 @@ using JLArrays: JLArray
         init = Float32[0 1 -1; 0 0 0]
         points = Float32[0 0.25 1 -1 0 0; 0 sqrt(15) / 4 0 0 1 -1]
         st = EmeansState(
-            2, 3, 6; nepochs=1, batch_size=6, alpha0=1, spherical=true, chunk_size=2
+            2, 3, 6; nepochs = 1, batch_size = 6, alpha0 = 1, spherical = true, chunk_size = 2
         )
         begin!(st, init)
         stats = accumulate!(st, points)
@@ -16,21 +16,21 @@ using JLArrays: JLArray
         @test stats.labels == [1, 2, 2, 3, 1, 1]
         @test st.batch_counts == [3, 2, 1]
         @test st.batch_sums == Float32[0 1.25 -1; 0 sqrt(15) / 4 0]
-        @test stats.objective ≈ 7.5 atol = 1e-6     # Σ (2 − 2⟨x, c⟩)
+        @test stats.objective ≈ 7.5 atol = 1.0e-6     # Σ (2 − 2⟨x, c⟩)
         update!(st, stats)
         end_epoch!(st)
         centers = finalize!(st)
         @test centers[:, 1] == [0, 0]               # a zero mean stays zero
-        @test st.stats[1].objective ≈ 7.5 atol = 1e-6
+        @test st.stats[1].objective ≈ 7.5 atol = 1.0e-6
         scores = centers' * points
-        labels, similarity = assign(centers, points; spherical=true)
+        labels, similarity = assign(centers, points; spherical = true)
         @test labels == [argmax(column) for column in eachcol(scores)]
-        @test similarity ≈ vec(maximum(scores; dims=1)) atol = 2e-7
+        @test similarity ≈ vec(maximum(scores; dims = 1)) atol = 2.0e-7
         @test init == Float32[0 1 -1; 0 0 0]        # the caller's matrix is untouched
 
         # A point opposite to a centroid prefers the zero centroid, as a zero
         # point does; each then costs 2.
-        st = EmeansState(2, 2, 2; nepochs=1, batch_size=2, alpha0=1, spherical=true)
+        st = EmeansState(2, 2, 2; nepochs = 1, batch_size = 2, alpha0 = 1, spherical = true)
         begin!(st, Float32[0 1; 0 0])
         stats = accumulate!(st, Float32[-1 0; 0 0])
         @test (stats.labels, stats.objective) == ([1, 1], 4.0)
@@ -48,52 +48,52 @@ using JLArrays: JLArray
     rng = MersenneTwister(50)
     X =
         randn(rng, Float32, 6, 3000) .+
-        2 .* repeat(randn(rng, Float32, 6, 15); inner=(1, 200))
+        2 .* repeat(randn(rng, Float32, 6, 15); inner = (1, 200))
     normalize_columns!(X, X)
     n = size(X, 2)
 
     @testset "assign" begin
         # Centroids of different norms: the highest inner product is then not
         # the nearest centroid.
-        C = randn(rng, Float32, 6, 20) .* reshape(Float32.(range(0.5, 3; length=20)), 1, :)
+        C = randn(rng, Float32, 6, 20) .* reshape(Float32.(range(0.5, 3; length = 20)), 1, :)
         scores = C' * X
         expected = [argmax(column) for column in eachcol(scores)]
-        labels, similarity = assign(C, X; spherical=true)
+        labels, similarity = assign(C, X; spherical = true)
         @test labels == expected
         @test similarity ≈ [scores[expected[i], i] for i in 1:n]
-        device_labels, device_similarity = assign(JLArray(C), JLArray(X); spherical=true)
+        device_labels, device_similarity = assign(JLArray(C), JLArray(X); spherical = true)
         @test Array(device_labels) == labels && Array(device_similarity) ≈ similarity
     end
 
     @testset "emeans" begin
-        r = emeans(X, 15; spherical=true, rng=MersenneTwister(1))
+        r = emeans(X, 15; spherical = true, rng = MersenneTwister(1))
         labels = assignments(r)
         @test r.spherical
-        @test all(c -> isapprox(norm(c), 1; atol=1e-5), eachcol(r.centers))
+        @test all(c -> isapprox(norm(c), 1; atol = 1.0e-5), eachcol(r.centers))
         # Closing: each centroid is the direction of the mean of its points.
-        @test is_mean_of_members(r.centers, X, labels; direction=true)
+        @test is_mean_of_members(r.centers, X, labels; direction = true)
         @test counts(r) == [count(==(j), labels) for j in 1:15]
         # `assign` on the result returns similarities; for unit vectors the
         # cost 2 − 2⟨x, c⟩ is the squared distance.
         similarity = assign(r, X)[2]
         cost = sum(2 .- 2 .* Float64.(similarity))
-        @test cost ≈ sum(Float64, assign(r.centers, X)[2]) rtol = 1e-4
+        @test cost ≈ sum(Float64, assign(r.centers, X)[2]) rtol = 1.0e-4
         @test cost <= last(r.objective) < first(r.objective)
     end
 
     @testset "revival, on the host and on a device" begin
         # A centroid opposite to the mean direction is rarely chosen; both
         # revival rules replace low-usage centroids on any seed.
-        init = hcat(X[:, 1:14], -normalize_columns!(zeros(Float32, 6, 1), mean(X; dims=2)))
+        init = hcat(X[:, 1:14], -normalize_columns!(zeros(Float32, 6, 1), mean(X; dims = 2)))
         for (revival, nepochs) in ((:cost, 1), (0.5, 3))
-            kwargs = (; init, spherical=true, revival, nepochs)
-            host = emeans(X, 15; rng=MersenneTwister(2), kwargs...)
-            device = emeans(JLArray(X), 15; rng=MersenneTwister(2), kwargs...)
+            kwargs = (; init, spherical = true, revival, nepochs)
+            host = emeans(X, 15; rng = MersenneTwister(2), kwargs...)
+            device = emeans(JLArray(X), 15; rng = MersenneTwister(2), kwargs...)
             @test host.nsplits >= 1
             @test all(in(assign(host, X)[1]), 1:15)
             @test assignments(device) == assignments(host)
-            @test Array(device.centers) ≈ host.centers rtol = 1e-4
-            @test device.objective ≈ host.objective rtol = 1e-5
+            @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
+            @test device.objective ≈ host.objective rtol = 1.0e-5
         end
     end
 end

@@ -124,18 +124,18 @@ d, k, n = 8, 20, 4_000
 Y = randn(MersenneTwister(2), Float32, d, n)
 
 st = EmeansState(d, k, n; nepochs=3, rng=MersenneTwister(3))
-begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
+EMeans.begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
 
 shuffler = MersenneTwister(5)
 for rows in st.recipe.epoch_rows
     order = randperm(shuffler, n)[1:rows]
     for first in 1:st.recipe.batch_size:rows
         idx = order[first:min(first + st.recipe.batch_size - 1, rows)]
-        step!(st, Y[:, idx])          # load batch from disk or move to GPU here
+        EMeans.step!(st, Y[:, idx])   # load batch from disk or move to GPU here
     end
-    end_epoch!(st)
+    EMeans.end_epoch!(st)
 end
-centers = finalize!(st)
+centers = EMeans.finalize!(st)
 size(centers)
 ```
 

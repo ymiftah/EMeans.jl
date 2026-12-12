@@ -67,12 +67,12 @@ function stages(Device, data, m)
         zeros_on(backend, k),
     )
     host = (
-        zeros(Float32, d, k), zeros(Float32, k), zeros(Float32, d, k), zeros(Float32, k)
+        zeros(Float32, d, k), zeros(Float32, k), zeros(Float32, d, k), zeros(Float32, k),
     )
     sync() = KA.synchronize(backend)
     # The stages queue their kernels: wait for them before stopping the clock.
     run_load(w, x) = () -> (load_points!(w, x, index, 1, m); sync())
-    run_assign(w, c, cn) = () -> assign_block!(w, m, c, cn; second=true)
+    run_assign(w, c, cn) = () -> assign_block!(w, m, c, cn; second = true)
     function run_product(w, c)
         if w isa KernelWorkspace
             return () -> (mul!(view(w.gram, 1:m, :), view(w.rows, :, 1:m)', c); sync())
@@ -103,14 +103,14 @@ function stages(Device, data, m)
     ]
 end
 
-function main(outdir, device="Metal")
+function main(outdir, device = "Metal")
     BLAS.set_num_threads(Threads.nthreads())
     mkpath(outdir)
     Device = device_array(device)
     return Base.invokelatest(run, outdir, Device, lowercase(device))
 end
 
-function run(outdir, Device, prefix="metal")
+function run(outdir, Device, prefix = "metal")
     backend = KA.get_backend(Device(zeros(Float32, 1)))
     results = open(joinpath(outdir, "$(prefix).tsv"), "w")
     println(results, "dataset\tmethod\thost_seconds\tdevice_seconds\thost_sse\tdevice_sse")
@@ -119,8 +119,8 @@ function run(outdir, Device, prefix="metal")
             (
                 dataset,
                 method,
-                round(host_seconds; digits=3),
-                round(device_seconds; digits=3),
+                round(host_seconds; digits = 3),
+                round(device_seconds; digits = 3),
                 host_sse,
                 device_sse,
             ),
@@ -153,7 +153,7 @@ function run(outdir, Device, prefix="metal")
         for law in (:throughput, :quality)
             run_on(data) =
                 () ->
-                    emeans(data, k; nepochs=5, batch_law=law, init, rng=MersenneTwister(3))
+            emeans(data, k; nepochs = 5, batch_law = law, init, rng = MersenneTwister(3))
             th, rh = timed_sync(run_on(X), 2, KA.CPU())
             td, rd = timed_sync(run_on(Xd), 2, backend)
             law === :throughput && (host_result = rh)
@@ -166,7 +166,7 @@ function run(outdir, Device, prefix="metal")
                 sse_of(assign(rd.centers, Xd)[2]),
             )
         end
-        recipe_run(data) = () -> emeans_balanced(data, k; init, rng=MersenneTwister(3))
+        recipe_run(data) = () -> emeans_balanced(data, k; init, rng = MersenneTwister(3))
         th, rh = timed_sync(recipe_run(X), 2, KA.CPU())
         td, rd = timed_sync(recipe_run(Xd), 2, backend)
         report(
@@ -185,7 +185,7 @@ function run(outdir, Device, prefix="metal")
         println(header)
         for (name, d, k, stage, h, g) in stage_rows
             line = join(
-                (name, d, k, stage, round(1e3h; digits=3), round(1e3g; digits=3)), '\t'
+                (name, d, k, stage, round(1.0e3h; digits = 3), round(1.0e3g; digits = 3)), '\t'
             )
             println(io, line)
             println(line)
