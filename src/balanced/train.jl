@@ -57,7 +57,7 @@ function Base.show(io::IO, r::BalancedEmeansResult)
 end
 
 """
-    assign(r::BalancedEmeansResult, X; biased=true, chunk_size=nothing)
+    assign(r::BalancedEmeansResult, X; biased=true, chunk_size=nothing, centroid_block=$CENTROID_BLOCK)
         -> (labels, distances)
 
 Assign each column of `X` to a cluster of `r`. With `biased=true` (the
@@ -151,8 +151,8 @@ balanced.
   `:largest` takes the largest clusters.
 - `split_eps=$SPLIT_EPS`: relative size of the perturbation separating the two
   halves of a split.
-- `max_points_per_centroid`, `capture_assignments=true`, `chunk_size`, `rng`,
-  `display=:none`: as in [`emeans`](@ref).
+- `max_points_per_centroid`, `capture_assignments=true`, `chunk_size`,
+  `centroid_block`, `rng`, `display=:none`: as in [`emeans`](@ref).
 
 Each pass visits `(n ÷ B) · B` points in a fresh random order and skips the
 rest. The centroids returned are the moving averages: there is no closing

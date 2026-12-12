@@ -39,6 +39,9 @@ choosing.
   points labelled with it. Needs `capture_assignments`. Without it, both
   centroids of such a split are the mean of the points they received after it.
 - `chunk_size`: points assigned at once; affects memory and speed only.
+- `centroid_block=$CENTROID_BLOCK`: centroids scored in one BLAS call; tiles
+  the inner-product buffer on CPU and GPU to bound memory for large `k`,
+  without changing the result.
 - `rng`: random number generator for the initialisation, the shuffling and
   the revivals.
 - `display=:none`: `:final` prints a summary, `:iter` one line per pass.
