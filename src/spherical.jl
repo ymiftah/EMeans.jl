@@ -11,9 +11,9 @@ A zero column stays zero. Each column is first divided by its largest
 absolute value, so that squaring it can neither overflow nor underflow.
 """
 function normalize_columns!(out::AbstractMatrix, A::AbstractMatrix)
-    largest = maximum(abs, A; dims=1)
+    largest = maximum(abs, A; dims = 1)
     scaled = A ./ ifelse.(largest .> 0, largest, one(eltype(largest)))
-    norms = sqrt.(sum(abs2, scaled; dims=1))
+    norms = sqrt.(sum(abs2, scaled; dims = 1))
     out .= scaled ./ ifelse.(norms .> 0, norms, one(eltype(norms)))
     return out
 end

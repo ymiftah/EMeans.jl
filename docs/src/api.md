@@ -25,7 +25,7 @@ CapStats
 ## Training plans
 
 ```@docs
-Recipe
+EMeans.Recipe
 scheduled_alpha
 BalancedRecipe
 ```
@@ -35,12 +35,12 @@ BalancedRecipe
 ```@docs
 EmeansState
 BalancedEmeansState
-begin!
-accumulate!
-update!
-step!
-end_epoch!
-finalize!
+EMeans.begin!
+EMeans.accumulate!
+EMeans.update!
+EMeans.step!
+EMeans.end_epoch!
+EMeans.finalize!
 BatchStats
 ```
 

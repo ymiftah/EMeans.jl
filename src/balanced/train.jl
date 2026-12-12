@@ -25,8 +25,8 @@ The output of [`emeans_balanced`](@ref).
 type.
 """
 struct BalancedEmeansResult{
-    T<:AbstractFloat,C<:AbstractMatrix{T},A<:Union{Nothing,AbstractVector{Int}}
-} <: ClusteringResult
+        T <: AbstractFloat, C <: AbstractMatrix{T}, A <: Union{Nothing, AbstractVector{Int}},
+    } <: ClusteringResult
     centers::C
     bias::Vector{T}
     assignments::A
@@ -67,20 +67,20 @@ which is not balanced. Either way the distances returned are the squared
 distances to the chosen centroids, bias not included.
 """
 function assign(
-    r::BalancedEmeansResult, X::AbstractMatrix{<:Real}; biased::Bool=true, kwargs...
-)
+        r::BalancedEmeansResult, X::AbstractMatrix{<:Real}; biased::Bool = true, kwargs...
+    )
     biased || return assign(r.centers, X; kwargs...)
     return assign_biased(r.centers, r.bias, X; kwargs...)
 end
 
 "Biased assignment: labels of lowest `‖x − c_j‖² − b_j` and true squared distances."
 function assign_biased(
-    centers::AbstractMatrix{<:Real},
-    bias::AbstractVector{<:Real},
-    X::AbstractMatrix{<:Real};
-    chunk_size::Union{Nothing,Integer}=nothing,
-    kernels::Bool=false,
-)
+        centers::AbstractMatrix{<:Real},
+        bias::AbstractVector{<:Real},
+        X::AbstractMatrix{<:Real};
+        chunk_size::Union{Nothing, Integer} = nothing,
+        kernels::Bool = false,
+    )
     centers, bias, X = one_based(centers), one_based(bias), one_based(X)
     d, k = size(centers)
     size(X, 1) == d ||
@@ -170,23 +170,23 @@ labels, distances = assign(r, rand(Float32, 32, 1000))
 ```
 """
 function emeans_balanced(
-    X::AbstractMatrix{<:Real},
-    k::Integer;
-    init=:rand,
-    max_points_per_centroid::Union{Nothing,Integer}=nothing,
-    capture_assignments::Bool=true,
-    chunk_size::Union{Nothing,Integer}=nothing,
-    rng::AbstractRNG=Random.default_rng(),
-    display::Symbol=:none,
-    kernels::Bool=false,
-    kwargs...,
-)
+        X::AbstractMatrix{<:Real},
+        k::Integer;
+        init = :rand,
+        max_points_per_centroid::Union{Nothing, Integer} = nothing,
+        capture_assignments::Bool = true,
+        chunk_size::Union{Nothing, Integer} = nothing,
+        rng::AbstractRNG = Random.default_rng(),
+        display::Symbol = :none,
+        kernels::Bool = false,
+        kwargs...,
+    )
     X = one_based(X)
     for key in keys(kwargs)
         key in BALANCED_KEYWORDS || throw(
             ArgumentError(
                 "emeans_balanced has no keyword $key; the training keywords are " *
-                join(BALANCED_KEYWORDS, ", "),
+                    join(BALANCED_KEYWORDS, ", "),
             ),
         )
     end
@@ -204,9 +204,9 @@ function emeans_balanced(
         k,
         trained;
         chunk_size,
-        eltype=T,
-        rng=Random.Xoshiro(rand(rng, UInt64)),
-        backend=KA.get_backend(X),
+        eltype = T,
+        rng = Random.Xoshiro(rand(rng, UInt64)),
+        backend = KA.get_backend(X),
         kernels,
         kwargs...,
     )
@@ -217,16 +217,16 @@ end
 
 # The training loop, behind a function barrier (see `train!` for `EmeansState`).
 function train!(
-    st::BalancedEmeansState,
-    X::AbstractMatrix{<:Real},
-    initial,
-    subset::Union{Nothing,Vector{Int}},
-    rng::AbstractRNG,
-    capture_assignments::Bool,
-    chunk_size::Union{Nothing,Integer},
-    kernels::Bool,
-    display::Symbol,
-)
+        st::BalancedEmeansState,
+        X::AbstractMatrix{<:Real},
+        initial,
+        subset::Union{Nothing, Vector{Int}},
+        rng::AbstractRNG,
+        capture_assignments::Bool,
+        chunk_size::Union{Nothing, Integer},
+        kernels::Bool,
+        display::Symbol,
+    )
     n = size(X, 2)
     begin!(st, initial)
     recipe = st.recipe
@@ -280,7 +280,7 @@ function print_header(recipe::BalancedRecipe)
     println(
         "balanced e-means: $(recipe.n) points in dimension $(recipe.d), ",
         "$(recipe.k) clusters, $(recipe.train_epochs) + $(recipe.polish_epochs) passes ",
-        "(batch $(recipe.batch_size), alpha0 $(round(recipe.alpha0; sigdigits=3)), $law)",
+        "(batch $(recipe.batch_size), alpha0 $(round(recipe.alpha0; sigdigits = 3)), $law)",
     )
     return nothing
 end
@@ -288,8 +288,8 @@ end
 function print_epoch(recipe::BalancedRecipe, epoch::Integer, stat::BalancedEpochStats)
     println(
         "  pass $epoch / $(recipe.nepochs) ($(stat.phase), ",
-        "$(round(stat.time; digits=2)) s): objective=$(stat.objective), ",
-        "imbalance=$(round(stat.imbalance; digits=4)), splits=$(stat.nsplits), ",
+        "$(round(stat.time; digits = 2)) s): objective=$(stat.objective), ",
+        "imbalance=$(round(stat.imbalance; digits = 4)), splits=$(stat.nsplits), ",
         "in place=$(stat.ninplace)",
     )
     return nothing
@@ -298,8 +298,8 @@ end
 function print_summary(result::BalancedEmeansResult)
     stat = last(result.stats)
     println(
-        "balanced e-means finished in $(round(stat.time; digits=2)) s: last-pass ",
-        "objective $(stat.objective), imbalance $(round(stat.imbalance; digits=4)), ",
+        "balanced e-means finished in $(round(stat.time; digits = 2)) s: last-pass ",
+        "objective $(stat.objective), imbalance $(round(stat.imbalance; digits = 4)), ",
         "$(result.nsplits) splits, $(result.ninplace) revivals in place",
     )
     return nothing

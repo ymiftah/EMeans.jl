@@ -14,20 +14,20 @@ pages = [
 ]
 
 makedocs(;
-    sitename="EMeans.jl",
-    authors="ymiftah and contributors",
-    modules=[EMeans],
-    format=DocumenterVitepress.MarkdownVitepress(;
-        repo=REPO, devbranch="main", devurl="dev"
+    sitename = "EMeans.jl",
+    authors = "ymiftah and contributors",
+    modules = [EMeans],
+    format = DocumenterVitepress.MarkdownVitepress(;
+        repo = REPO, devbranch = "main", devurl = "dev"
     ),
     pages,
-    checkdocs=:exports,
+    checkdocs = :exports,
 )
 
 DocumenterVitepress.deploydocs(;
-    repo=REPO,
-    target=joinpath(@__DIR__, "build"),
-    branch="gh-pages",
-    devbranch="main",
-    push_preview=true,
+    repo = REPO,
+    target = joinpath(@__DIR__, "build"),
+    branch = "gh-pages",
+    devbranch = "main",
+    push_preview = true,
 )

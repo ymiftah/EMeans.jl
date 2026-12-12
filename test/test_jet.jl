@@ -5,7 +5,7 @@ using EMeans: KA, train!
 
 @testset "JET" begin
     @testset "whole package" begin
-        JET.test_package(EMeans; target_modules=(EMeans,))
+        JET.test_package(EMeans; target_modules = (EMeans,))
     end
 
     # The training loops, for each state layout: `emeans` reaches them through

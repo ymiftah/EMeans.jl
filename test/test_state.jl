@@ -7,7 +7,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
 
     @testset "statistics, closing mean and result ownership" begin
         init = line(0, 10)
-        st = EmeansState(1, 2, 4; nepochs=1, batch_size=4, alpha0=0.5, revival=:none)
+        st = EmeansState(1, 2, 4; nepochs = 1, batch_size = 4, alpha0 = 0.5, revival = :none)
         begin!(st, init)
         init .= 7                                   # begin! copied the centroids
         @test st.centers == line(0, 10)
@@ -17,7 +17,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         @test st.centers == line(0, 10)             # accumulating moves nothing
         update!(st, stats)
         # EMA of sums over EMA of counts: 0.5 · 8 / (0.5 · 2⁻¹⁶ + 0.5 · 4).
-        @test st.centers ≈ line(8 / (4 + 2.0^-16), 10) rtol = 2e-7
+        @test st.centers ≈ line(8 / (4 + 2.0^-16), 10) rtol = 2.0e-7
         end_epoch!(st)
         centers = finalize!(st)
         @test centers == line(2, 10)                # the exact mean; untouched stays
@@ -26,7 +26,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
 
     @testset "single-run guard and misuse" begin
         X = randn(MersenneTwister(5), Float32, 3, 40)
-        st = EmeansState(3, 4, 40; batch_size=16, nepochs=1, revival=:none)
+        st = EmeansState(3, 4, 40; batch_size = 16, nepochs = 1, revival = :none)
         @test_throws ArgumentError accumulate!(st, X[:, 1:16])      # before begin!
         @test_throws DimensionMismatch begin!(st, X[:, 1:5])
         begin!(st, X[:, 1:4])
@@ -53,9 +53,9 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         @test finalize!(st) == centers
         @test occursin("phase=:done", sprint(show, st))
 
-        @test_throws ArgumentError EmeansState(3, 4, 40; revival=:sometimes)
-        @test_throws ArgumentError EmeansState(3, 4, 40; eltype=Float16)
-        @test_throws ArgumentError EmeansState(3, 4, 40; chunk_size=0)
+        @test_throws ArgumentError EmeansState(3, 4, 40; revival = :sometimes)
+        @test_throws ArgumentError EmeansState(3, 4, 40; eltype = Float16)
+        @test_throws ArgumentError EmeansState(3, 4, 40; chunk_size = 0)
     end
 
     @testset "supplied chunks share one frozen batch" begin
@@ -64,7 +64,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
             0 10.25 0.25 10 0.25 10.25 0 10.5 0.5 10.5 0.5 10.5 0
         ]
         make() = begin!(
-            EmeansState(2, 2, 13; nepochs=2, batch_size=4, alpha0=0.3, chunk_size=2),
+            EmeansState(2, 2, 13; nepochs = 2, batch_size = 4, alpha0 = 0.3, chunk_size = 2),
             Float32[0 10; 0 10],
         )
         whole, chunked = make(), make()
@@ -106,8 +106,26 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         @test [s.objective for s in chunked.stats] ≈ [s.objective for s in whole.stats]
     end
 
+    @testset "failed multi-chunk batch resets accumulators" begin
+        st = begin!(
+            EmeansState(2, 2, 8; nepochs = 1, batch_size = 4, alpha0 = 1.0, chunk_size = 2),
+            Float32[0 10; 0 10],
+        )
+        bad = Float32[0 10 0 NaN32; 0 10 0 0]
+        @test_throws ArgumentError accumulate!(st, bad)
+        @test st.pending == 0
+        @test iszero(st.batch_sums) && iszero(st.batch_counts)
+        @test st.batch_removal === nothing || iszero(st.batch_removal)
+        # A subsequent valid batch sees no leaked sums from chunk 1 of `bad`.
+        good = Float32[1 1 9 9; 0 0 10 10]
+        stats = accumulate!(st, good)
+        @test st.batch_counts == Float32[2, 2]
+        @test st.batch_sums == Float32[2 18; 0 20]
+        update!(st, stats)
+    end
+
     @testset "closing statistics survive a mass-based revival" begin
-        st = EmeansState(1, 2, 5; nepochs=1, batch_size=1, alpha0=0.5, revival=0.1)
+        st = EmeansState(1, 2, 5; nepochs = 1, batch_size = 1, alpha0 = 0.5, revival = 0.1)
         begin!(st, line(0, 100))
         for value in 0:4
             step!(st, line(value))
@@ -125,10 +143,10 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         # of such a batch are kept in Float64.
         n = 2^24 + 2
         X = fill(0.25f0, 1, n)
-        st = EmeansState(1, 1, n; nepochs=1, batch_size=n, alpha0=1)
+        st = EmeansState(1, 1, n; nepochs = 1, batch_size = n, alpha0 = 1)
         begin!(st, zeros(Float32, 1, 1))
-        @test accumulate!(st, view(X, :, 1:(2 ^ 24))).n == 2^24
-        stats = accumulate!(st, view(X, :, (2 ^ 24 + 1):n))
+        @test accumulate!(st, view(X, :, 1:(2^24))).n == 2^24
+        stats = accumulate!(st, view(X, :, (2^24 + 1):n))
         @test st.batch_sums == fill(n * 0.25, 1, 1)
         @test st.batch_counts == [n]
         update!(st, stats)
@@ -153,7 +171,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
     end
 
     @testset "split geometry" begin
-        st = EmeansState(3, 3, 100; revival=0.1, eltype=Float64, rng=MersenneTwister(7))
+        st = EmeansState(3, 3, 100; revival = 0.1, eltype = Float64, rng = MersenneTwister(7))
         begin!(st, [1.0 5.0 9.0; 2.0 6.0 9.0; 3.0 7.0 9.0])
         st.usage .= [8.0, 4.0, 0.0]
         st.axis_stats[:, 1] .= [0.0, 3.0, 4.0]        # ‖U‖ = 5 at axis_scale 1
@@ -163,7 +181,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         spread = sqrt(2 * (5 / 8) / π)
         @test st.centers ≈
             [1.0 5.0 1.0; 2.0 6.0 2.0; 3.0 7.0 3.0] .+
-              spread .* [0.0, 0.6, 0.8] .* [-1 0 1]
+            spread .* [0.0, 0.6, 0.8] .* [-1 0 1]
         @test st.usage == [4.0, 4.0, 4.0]
         @test st.axis_stats[:, 1] == st.axis_stats[:, 3] == [0.0, 1.5, 2.0]
         @test st.cluster_axes[:, 3] == st.cluster_axes[:, 1]
@@ -196,34 +214,34 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
 
         # The rule is the default; it needs a runner-up, hence two clusters.
         revival(k; kwargs...) = EmeansState(3, k, 40; kwargs...).revival
-        @test (revival(4), revival(1), revival(4; revival=0.1), revival(4; revival=0)) ==
+        @test (revival(4), revival(1), revival(4; revival = 0.1), revival(4; revival = 0)) ==
             (:cost, :none, :mass, :none)
     end
 
     @testset "removal costs" begin
         # R follows the EMA of the margins d2 − d1 summed per cluster.
         X = randn(MersenneTwister(20), Float64, 4, 100)
-        st = EmeansState(4, 5, 100; batch_size=50, alpha0=0.4, eltype=Float64)
+        st = EmeansState(4, 5, 100; batch_size = 50, alpha0 = 0.4, eltype = Float64)
         begin!(st, X[:, 1:5])
         expected = zeros(5)
         for batch in (X[:, 1:50], X[:, 51:100])
             alpha = scheduled_alpha(st.recipe, st.step)
-            distances = sort(all_distances(st.centers, batch); dims=1)
+            distances = sort(all_distances(st.centers, batch); dims = 1)
             labels, _ = assign(st.centers, batch)
             margins = [
                 sum(
                     distances[2, i] - distances[1, i] for i in findall(==(j), labels);
-                    init=0.0,
+                    init = 0.0,
                 ) for j in 1:5
             ]
             expected .= (1 - alpha) .* expected .+ alpha .* margins
             step!(st, batch)
         end
-        @test st.removal ≈ expected rtol = 1e-8
+        @test st.removal ≈ expected rtol = 1.0e-8
 
         # A split halves the removal cost and, in the last pass of a
         # caller-driven run, restarts the closing sums of both ends.
-        st = EmeansState(2, 3, 12; batch_size=12, nepochs=1, eltype=Float64)
+        st = EmeansState(2, 3, 12; batch_size = 12, nepochs = 1, eltype = Float64)
         begin!(st, [0.0 5.0 9.0; 0.0 5.0 9.0])
         st.usage .= [8.0, 4.0, 1.0]
         st.removal .= [6.0, 3.0, 0.0]

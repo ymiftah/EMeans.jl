@@ -22,7 +22,7 @@ function choose_mass_splits(usage::Vector{T}, threshold::Real, rng::AbstractRNG)
         uniform = max(rand(rng), floatmin(Float64))
         return log(Float64(usage[j])) - log(-log(uniform))
     end
-    chosen = partialsortperm(keys, 1:nsplit; rev=true)
+    chosen = partialsortperm(keys, 1:nsplit; rev = true)
     return donors[chosen], unused[1:nsplit]
 end
 
@@ -37,8 +37,8 @@ donor's mass, axis statistics and removal cost.
 The few columns concerned are computed on the host and written back.
 """
 function apply_splits!(
-    st::EmeansState{T}, donors::Vector{Int}, targets::Vector{Int}
-) where {T}
+        st::EmeansState{T}, donors::Vector{Int}, targets::Vector{Int}
+    ) where {T}
     backend = st.backend
     stats, cluster_axes = st.axis_stats, st.cluster_axes
     center = Float64.(host_array(st.centers[:, donors]))
@@ -123,16 +123,16 @@ Without the gain test, two centroids sharing one cluster would each look free
 to remove, both would leave, and the cluster would be orphaned.
 """
 function choose_cost_splits(
-    removal::AbstractVector, usage::AbstractVector, axis_norm::AbstractVector
-)
+        removal::AbstractVector, usage::AbstractVector, axis_norm::AbstractVector
+    )
     limit = REMOVAL_THRESHOLD * median(removal)
     is_candidate = map(r -> r <= 0 || r < limit, removal)
     candidates = findall(is_candidate)
     isempty(candidates) && return Int[], Int[]
-    sort!(candidates; by=j -> removal[j], alg=MergeSort)
+    sort!(candidates; by = j -> removal[j], alg = MergeSort)
     donors = findall(j -> usage[j] > 0 && !is_candidate[j], eachindex(usage))
     # The ranking and the gain use the norm rounded to Float32, as the reference.
-    sort!(donors; by=j -> -Float32(axis_norm[j]), alg=MergeSort)
+    sort!(donors; by = j -> -Float32(axis_norm[j]), alg = MergeSort)
     npairs = 0
     for (l, j) in zip(donors, candidates)
         gain = SPLIT_GAIN * Float64(Float32(axis_norm[l]))
@@ -143,7 +143,7 @@ function choose_cost_splits(
 end
 
 column_norms64(A::Matrix) = [sum(x -> abs2(Float64(x)), col) for col in eachcol(A)]
-column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims=1))))
+column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims = 1))))
 
 "Revive the unused clusters of `st`; returns the number of splits."
 function revive_unused!(st::EmeansState)

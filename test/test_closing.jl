@@ -7,7 +7,7 @@ using EMeans: Handover, handover_finish!
 "A one-pass state in dimension 1 whose pass is over, ready for the handover."
 function closing_state(centers::Vector{Float64}, n::Integer)
     k = length(centers)
-    st = EmeansState(1, k, n; nepochs=1, batch_size=n, eltype=Float64)
+    st = EmeansState(1, k, n; nepochs = 1, batch_size = n, eltype = Float64)
     begin!(st, reshape(centers, 1, k))
     st.epoch = 2                      # the single pass is finished
     return st
@@ -42,7 +42,7 @@ end
         st = closing_state([0.0, 10.0, 20.0, 30.0], 9)
         st.handover = Handover(9, [7, 0, 4, 0], [(4, 7, 1), (2, 4, 3)])
         handled = handover_finish!(st, X, order, 9, labels, second)
-        @test handled == (second=1, searched=2, twins=2)
+        @test handled == (second = 1, searched = 2, twins = 2)
         @test [labels[order[p]] for p in 1:9] == now
         @test st.handover === nothing
         @test st.pass_counts == [count(==(j), now) for j in 1:4]
@@ -62,7 +62,7 @@ end
         handled = handover_finish!(st, X, order, 6, labels, zeros(Int32, 6))
         @test labels[1:2] == [2, 2]              # 19 would have gone to 20
         @test labels[3:6] == [4, 4, 4, 3]        # donor 4's points are nearer 30
-        @test handled == (second=0, searched=0, twins=0)
+        @test handled == (second = 0, searched = 0, twins = 0)
     end
 
     @testset "only the visited part of a partial pass is touched" begin
@@ -86,7 +86,7 @@ end
         st.handover = Handover(4)
         labels = [1, 1, 1, 2]
         handled = handover_finish!(st, zeros(1, 4), 1:4, 4, labels, zeros(Int32, 4))
-        @test handled == (second=0, searched=0, twins=0)
+        @test handled == (second = 0, searched = 0, twins = 0)
         @test labels == [1, 1, 1, 2]
         @test st.pass_counts == [3.0, 1.0]
         @test st.pass_sums == [3.0 9.0]
@@ -96,7 +96,7 @@ end
         # One pass from a random start on separated groups: many revivals,
         # all of them in the last pass.
         X = blobs(MersenneTwister(30), 8, 40, 250)
-        r = emeans(X, 40; nepochs=1, rng=MersenneTwister(1))
+        r = emeans(X, 40; nepochs = 1, rng = MersenneTwister(1))
         labels = assignments(r)
         @test last(r.stats).nsplits > 0
         @test all(in(1:40), labels)
@@ -104,11 +104,11 @@ end
         @test is_mean_of_members(r.centers, X, labels)
         # Without the handover, the points assigned before a split are dropped
         # from the closing means; so they are when no label is kept.
-        plain = emeans(X, 40; nepochs=1, rng=MersenneTwister(1), closing_handover=false)
+        plain = emeans(X, 40; nepochs = 1, rng = MersenneTwister(1), closing_handover = false)
         @test plain.nsplits == r.nsplits
         @test sum(counts(plain)) < 10_000
         unlabelled = emeans(
-            X, 40; nepochs=1, rng=MersenneTwister(1), capture_assignments=false
+            X, 40; nepochs = 1, rng = MersenneTwister(1), capture_assignments = false
         )
         @test unlabelled.centers == plain.centers
     end

@@ -9,7 +9,8 @@ Main entry points: [`emeans`](@ref), [`emeans_balanced`](@ref), and [`assign`](@
 module EMeans
 
 using LinearAlgebra: mul!, norm
-using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const
+using PrecompileTools: @setup_workload, @compile_workload
+using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @groupsize, @uniform, @groupreduce
 using Random: Random, AbstractRNG
 using Statistics: median
 using Clustering:
@@ -24,12 +25,18 @@ using Clustering:
     wcounts
 
 export emeans, assign, EmeansResult, EpochStats
-export EmeansState, BatchStats, begin!, update!, step!, end_epoch!, finalize!
-export Recipe, scheduled_alpha
+export EmeansState, BatchStats
+export scheduled_alpha
 export emeans_balanced, BalancedEmeansResult, BalancedEmeansState, BalancedRecipe
 export BalancedEpochStats, CapStats
 # Re-exported from Clustering.jl.
 export assignments, counts, nclusters, wcounts, KmeansResult
+
+# Low-level caller-driven loop and plan symbols: public API without polluting
+# caller namespaces with generic names like `step!`, `update!`, or `Recipe`.
+@static if VERSION >= v"1.11.0-DEV"
+    eval(Expr(:public, :Recipe, :begin!, :accumulate!, :update!, :step!, :end_epoch!, :finalize!))
+end
 
 const KA = KernelAbstractions
 
@@ -50,5 +57,20 @@ include("balanced/cap.jl")
 include("balanced/revival.jl")
 include("balanced/state.jl")
 include("balanced/train.jl")
+
+@setup_workload begin
+    X = Float32[
+        0.1 0.2 0.3 0.4 5.1 5.2 5.3 5.4 0.1 0.2 0.3 0.4 5.1 5.2 5.3 5.4
+        0.2 0.1 0.4 0.3 5.2 5.1 5.4 5.3 0.2 0.1 0.4 0.3 5.2 5.1 5.4 5.3
+        0.3 0.4 0.1 0.2 5.3 5.4 5.1 5.2 0.3 0.4 0.1 0.2 5.3 5.4 5.1 5.2
+        0.4 0.3 0.2 0.1 5.4 5.3 5.2 5.1 0.4 0.3 0.2 0.1 5.4 5.3 5.2 5.1
+    ]
+    @compile_workload begin
+        r = emeans(X, 2; nepochs = 1, rng = Random.Xoshiro(1))
+        assign(r, X)
+        rb = emeans_balanced(X, 2; nepochs = 2, polish_epochs = 1, rng = Random.Xoshiro(1))
+        assign(rb, X)
+    end
+end
 
 end # module
