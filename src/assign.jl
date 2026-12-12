@@ -337,7 +337,7 @@ end
 one_based(A::Array) = A
 
 """
-    assign(centers, X; spherical=false, chunk_size=nothing) -> (labels, distances)
+    assign(centers, X; spherical=false, chunk_size=nothing, centroid_block=$CENTROID_BLOCK) -> (labels, distances)
 
 Assign each column of `X` to its nearest column of `centers`. Returns the
 1-based labels and the squared Euclidean distances. Equal distances go to the
@@ -351,8 +351,9 @@ similarities.
 The computation runs where `X` lives: both outputs are arrays on the backend
 of `X` (plain `Vector`s for a CPU matrix).
 
-`chunk_size` is the number of points processed at once. It changes memory use
-and speed, not the result.
+`chunk_size` is the number of points processed at once, and `centroid_block` is
+the number of centroids scored in one BLAS call (tiling the inner-product
+buffer on both CPU and GPU). Both change memory use and speed, not the result.
 """
 function assign(
         centers::AbstractMatrix{<:Real},

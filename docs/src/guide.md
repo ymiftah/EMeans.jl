@@ -67,6 +67,7 @@ r = emeans(X, 100; batch_size=1024, alpha0=0.05)
 | `capture_assignments` | `true` | Record each point's label from the last pass |
 | `closing_handover` | `true` | Repair last-pass labels around revivals before computing closing means |
 | `chunk_size` | automatic | Points scored at once (trades memory for speed) |
+| `centroid_block` | `4096` | Centroids scored in one BLAS call (tiles the distance buffer for large `k` on CPU and GPU) |
 | `rng` | `Random.default_rng()` | RNG for initialization, shuffling, and revivals |
 | `display` | `:none` | `:none`, `:final` (summary), or `:iter` (one line per pass) |
 
@@ -83,6 +84,7 @@ r = emeans(X, 100; batch_size=1024, alpha0=0.05)
 | `r.stats` | Per-pass [`EpochStats`](@ref) (`objective`, `time`, `imbalance`, `nsplits`) |
 | `r.recipe` | Resolved [`EMeans.Recipe`](@ref) |
 | `r.nsplits` | Total number of cluster revivals |
+| `r.handover_stats` | `(second, searched, twins)` counts from the closing handover, or `nothing` when it did not run |
 
 `assignments(r)` comes from the last pass at no extra cost, while centroids are still moving. For exact nearest-centroid labels, call `assign(r, X)`. For code expecting a `Clustering.KmeansResult`, convert with `KmeansResult(r, X)`.
 
@@ -114,6 +116,22 @@ labels, distances = assign(r, Xg)     # CuArrays
 ```
 
 On a GPU, use `Float32` data and `init=:rand` (default), column indices, or a `d×k` matrix.
+
+## Approximate search (`IndexIVFFlat`)
+
+For large numbers of centroids `k`, exact exhaustive `assign` scales linearly with `k`. [`IndexIVFFlat`](@ref) partitions the `k` centroids into `nlist` inverted lists using a coarse `emeans` quantizer and searches only the `nprobe` nearest lists per query:
+
+```@example guide
+idx = IndexIVFFlat(r.centers, 16; nprobe=4, rng)
+approx_labels, approx_dists = assign(idx, X)
+# Exact 2-NN search over the probed lists (returns (l1, d1, l2, d2)):
+l1, d1, l2, d2 = EMeans.search_2nn(idx, X; nprobe=4)
+round(sum(approx_labels .== assign(r, X)[1]) / size(X, 2); digits=3)
+```
+
+- Setting `nprobe == nlist` searches every list and matches exact exhaustive [`assign`](@ref) (with lowest-ID tie-breaking).
+- Call [`EMeans.add!`](@ref)`(idx, new_centers)` to replace the indexed centroids while keeping the coarse quantizer.
+- `IndexIVFFlat` runs on whichever backend (`CPU` or GPU) the centroids live on; pass a GPU array to build and query the index on the device.
 
 ## Data too big for memory
 

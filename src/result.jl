@@ -68,7 +68,7 @@ function Base.show(io::IO, r::EmeansResult)
 end
 
 """
-    assign(r::EmeansResult, X; chunk_size=nothing) -> (labels, distances)
+    assign(r::EmeansResult, X; chunk_size=nothing, centroid_block=$CENTROID_BLOCK) -> (labels, distances)
 
 Assign each column of `X` to its nearest centroid of `r`. For a spherical
 result, the second output holds inner products, where higher is closer.
