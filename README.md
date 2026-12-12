@@ -4,7 +4,7 @@
 [![CI](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/CI.yml?query=branch%3Amain)
 [![Aqua](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/Aqua.yml?query=branch%3Amain)
 [![JET](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml/badge.svg?branch=main)](https://github.com/ymiftah/EMeans.jl/actions/workflows/JET.yml?query=branch%3Amain)
-[![Code Style: Blue](https://img.shields.io/badge/code%20style-blue-4495d1.svg)](https://github.com/JuliaDiff/BlueStyle)
+[![Code Style: Runic](https://img.shields.io/badge/code_style-%E1%9A%B1%E1%9A%A2%E1%9A%BE%E1%9B%81%E1%9A%B2-black)](https://github.com/fredrikekre/Runic.jl)
 
 A Julia implementation of [e-means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means)
 ([paper](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for

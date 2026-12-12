@@ -10,10 +10,10 @@ const CENTROID_BLOCK = 4096
 const GRAM_BUDGET = 2^24
 
 "Scratch memory for assigning blocks of points."
-abstract type AbstractWorkspace{T<:AbstractFloat} end
+abstract type AbstractWorkspace{T <: AbstractFloat} end
 
 "Workspace of the threaded host code, for blocks of at most `chunk` points."
-struct AssignWorkspace{T<:AbstractFloat} <: AbstractWorkspace{T}
+struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
     rows::Matrix{T}        # d × chunk: the points of the block
     gram::Matrix{T}        # centroid_block × chunk: inner products
     distances::Vector{T}
@@ -23,12 +23,13 @@ struct AssignWorkspace{T<:AbstractFloat} <: AbstractWorkspace{T}
 end
 
 function AssignWorkspace{T}(
-    d::Integer,
-    k::Integer,
-    chunk_size::Union{Nothing,Integer}=nothing;
-    centroid_block::Integer=CENTROID_BLOCK,
-    max_points::Integer=typemax(Int),
-) where {T}
+        d::Integer,
+        k::Integer,
+        chunk_size::Union{Nothing, Integer} = nothing;
+        centroid_block::Integer = CENTROID_BLOCK,
+        max_points::Integer = typemax(Int),
+        minimal::Bool = false,
+    ) where {T}
     block = min(Int(k), Int(centroid_block))
     chunk = if chunk_size === nothing
         min(clamp(GRAM_BUDGET ÷ block, 1024, 65536), max(Int(max_points), 1))
@@ -38,23 +39,19 @@ function AssignWorkspace{T}(
         Int(chunk_size)
     end
     return AssignWorkspace{T}(
-        Matrix{T}(undef, d, chunk),
+        Matrix{T}(undef, minimal ? 0 : d, minimal ? 0 : chunk),
         Matrix{T}(undef, block, chunk),
         Vector{T}(undef, chunk),
         Vector{Int}(undef, chunk),
-        Vector{T}(undef, chunk),
-        Vector{Int}(undef, chunk),
+        Vector{T}(undef, minimal ? 0 : chunk),
+        Vector{Int}(undef, minimal ? 0 : chunk),
     )
 end
 
-chunk_length(ws::AbstractWorkspace) = size(ws.rows, 2)
+chunk_length(ws::AssignWorkspace) = size(ws.gram, 2)
+chunk_length(ws::AbstractWorkspace) = size(ws.gram, 1)
 
-"Squared norm of each column."
-function column_norms!(out::AbstractVector, A::AbstractMatrix)
-    out .= vec(sum(abs2, A; dims=1))
-    return out
-end
-
+"Squared norm of each column (host matrix specialization; generic GPU version in kernels.jl)."
 function column_norms!(out::Vector, A::Matrix)
     @inbounds for j in axes(A, 2)
         s = zero(eltype(out))
@@ -68,8 +65,8 @@ end
 
 "Copy the columns `index[first:first+len-1]` of `X` into the workspace."
 function load_points!(
-    ws::AssignWorkspace, X::AbstractMatrix, index, first::Integer, len::Integer
-)
+        ws::AssignWorkspace, X::AbstractMatrix, index, first::Integer, len::Integer
+    )
     rows = ws.rows
     d = size(rows, 1)
     Threads.@threads for i in 1:len
@@ -85,7 +82,7 @@ function throw_no_nearest()
     return throw(
         ArgumentError(
             "some points have no nearest centroid: the data or the centroids " *
-            "contain NaN or infinite values",
+                "contain NaN or infinite values",
         ),
     )
 end
@@ -95,9 +92,23 @@ function block_objective(ws::AssignWorkspace, len::Integer)
     return sum(Float64, view(ws.distances, 1:len))
 end
 
+"The labels of the block on the host, valid after `assign_block!`."
+labels_host(ws::AssignWorkspace) = ws.labels
+
+"""
+The batch counts on the host. A device workspace tallies them as it groups the
+points, so no readback is needed.
+"""
+batch_counts_host(::AssignWorkspace, batch_counts) = batch_counts
+
 "Overwrite the labels of the first `len` points of the workspace."
 function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, len::Integer)
     copyto!(ws.labels, 1, labels, 1, len)
+    return nothing
+end
+
+function set_labels_host!(ws::AssignWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
+    copyto!(ws.labels, 1, labels, first, len)
     return nothing
 end
 
@@ -119,20 +130,98 @@ without adding `‖x‖²`. Spherical mode uses this with `cnorm` set to zero: t
 score is then `−2⟨x, c_j⟩`, smallest for the most similar centroid.
 """
 function assign_block!(
-    ws::AssignWorkspace{T},
-    m::Integer,
-    centers::Matrix{T},
-    cnorm::Vector{T};
-    second::Bool=false,
-    raw::Bool=false,
-) where {T}
+        ws::AssignWorkspace{T},
+        m::Integer,
+        centers::Matrix{T},
+        cnorm::Vector{T};
+        second::Bool = false,
+        raw::Bool = false,
+        need_objective::Bool = true,
+        rows::AbstractMatrix{T} = view(ws.rows, :, 1:m),
+    ) where {T}
     k = size(centers, 2)
     block = size(ws.gram, 1)
-    rows = view(ws.rows, :, 1:m)
     best, labels = ws.distances, ws.labels
+    next, next_labels = ws.second_distances, ws.second_labels
+    if k <= block
+        # Single-block fast path: fuse selection, xnorm, and finiteness check
+        # into one threaded pass without pre-filling best/labels.
+        gram_all = view(ws.gram, 1:k, 1:m)
+        mul!(gram_all, centers', rows, T(-2), T(0))
+        d = size(rows, 1)
+        if second
+            Threads.@threads for i in 1:m
+                @inbounds begin
+                    score, label = T(Inf), 0
+                    score2, label2 = T(Inf), 0
+                    for j in 1:k
+                        s = cnorm[j] + gram_all[j, i]
+                        if s < score2
+                            if s < score
+                                score2, label2 = score, label
+                                score, label = s, j
+                            else
+                                score2, label2 = s, j
+                            end
+                        end
+                    end
+                    if label == 0
+                        best[i], labels[i] = T(Inf), 0
+                        next[i], next_labels[i] = T(Inf), 0
+                    elseif raw
+                        best[i] = score
+                        labels[i] = isfinite(score) ? label : 0
+                        next[i], next_labels[i] = score2, label2
+                    else
+                        xnorm = zero(T)
+                        @simd for l in 1:d
+                            xnorm += abs2(rows[l, i])
+                        end
+                        dist = score + xnorm
+                        if isfinite(dist)
+                            best[i], labels[i] = max(dist, zero(T)), label
+                        else
+                            best[i], labels[i] = T(Inf), 0
+                        end
+                        next[i], next_labels[i] = max(score2 + xnorm, zero(T)), label2
+                    end
+                end
+            end
+        else
+            Threads.@threads for i in 1:m
+                @inbounds begin
+                    score, label = T(Inf), 0
+                    for j in 1:k
+                        s = cnorm[j] + gram_all[j, i]
+                        if s < score
+                            score, label = s, j
+                        end
+                    end
+                    if label == 0
+                        best[i], labels[i] = T(Inf), 0
+                    elseif raw
+                        best[i] = score
+                        labels[i] = isfinite(score) ? label : 0
+                    else
+                        xnorm = zero(T)
+                        @simd for l in 1:d
+                            xnorm += abs2(rows[l, i])
+                        end
+                        dist = score + xnorm
+                        if isfinite(dist)
+                            best[i], labels[i] = max(dist, zero(T)), label
+                        else
+                            best[i], labels[i] = T(Inf), 0
+                        end
+                    end
+                end
+            end
+        end
+        any(iszero, view(labels, 1:m)) && throw_no_nearest()
+        return nothing
+    end
     fill!(view(best, 1:m), T(Inf))
     fill!(view(labels, 1:m), 0)
-    next, next_labels = ws.second_distances, ws.second_labels
     if second
         fill!(view(next, 1:m), T(Inf))
         fill!(view(next_labels, 1:m), 0)
@@ -140,19 +229,21 @@ function assign_block!(
     for first in 1:block:k
         width = min(block, k - first + 1)
         gram = view(ws.gram, 1:width, 1:m)
-        mul!(gram, view(centers, :, first:(first + width - 1))', rows)
+        mul!(gram, view(centers, :, first:(first + width - 1))', rows, T(-2), T(0))
         if second
             Threads.@threads for i in 1:m
                 @inbounds begin
                     score, label = best[i], labels[i]
                     score2, label2 = next[i], next_labels[i]
                     for j in 1:width
-                        s = cnorm[first + j - 1] - 2 * gram[j, i]
-                        if s < score
-                            score2, label2 = score, label
-                            score, label = s, first + j - 1
-                        elseif s < score2
-                            score2, label2 = s, first + j - 1
+                        s = cnorm[first + j - 1] + gram[j, i]
+                        if s < score2
+                            if s < score
+                                score2, label2 = score, label
+                                score, label = s, first + j - 1
+                            else
+                                score2, label2 = s, first + j - 1
+                            end
                         end
                     end
                     best[i], labels[i] = score, label
@@ -164,7 +255,7 @@ function assign_block!(
                 @inbounds begin
                     score, label = best[i], labels[i]
                     for j in 1:width
-                        s = cnorm[first + j - 1] - 2 * gram[j, i]
+                        s = cnorm[first + j - 1] + gram[j, i]
                         if s < score
                             score, label = s, first + j - 1
                         end
@@ -204,12 +295,19 @@ state_eltype(::Type) = Float32
 
 "The workspace for `backend`: threaded host code on the CPU unless `kernels`."
 function make_workspace(
-    ::Type{T}, backend, kernels::Bool, d, k, chunk_size; max_points=typemax(Int)
-) where {T}
+        ::Type{T},
+        backend,
+        kernels::Bool,
+        d,
+        k,
+        chunk_size;
+        max_points = typemax(Int),
+        minimal::Bool = false,
+    ) where {T}
     if backend isa KA.CPU && !kernels
-        return AssignWorkspace{T}(d, k, chunk_size; max_points)
+        return AssignWorkspace{T}(d, k, chunk_size; max_points, minimal)
     end
-    return KernelWorkspace{T}(backend, d, k, chunk_size; max_points)
+    return KernelWorkspace{T}(backend, d, k, chunk_size; max_points, minimal)
 end
 
 "`centers` as a `T` matrix on `backend`."
@@ -254,12 +352,12 @@ of `X` (plain `Vector`s for a CPU matrix).
 and speed, not the result.
 """
 function assign(
-    centers::AbstractMatrix{<:Real},
-    X::AbstractMatrix{<:Real};
-    spherical::Bool=false,
-    chunk_size::Union{Nothing,Integer}=nothing,
-    kernels::Bool=false,
-)
+        centers::AbstractMatrix{<:Real},
+        X::AbstractMatrix{<:Real};
+        spherical::Bool = false,
+        chunk_size::Union{Nothing, Integer} = nothing,
+        kernels::Bool = false,
+    )
     centers, X = one_based(centers), one_based(X)
     d, k = size(centers)
     size(X, 1) == d ||
@@ -270,7 +368,7 @@ function assign(
     C = centers_on(backend, T, centers)
     cnorm = KA.zeros(backend, T, k)
     spherical || column_norms!(cnorm, C)
-    labels, distances = assign_scored(C, cnorm, X; raw=spherical, chunk_size, kernels)
+    labels, distances = assign_scored(C, cnorm, X; raw = spherical, chunk_size, kernels)
     spherical && (distances .*= T(-0.5))    # scores −2⟨x, c⟩ to similarities
     return labels, distances
 end
@@ -281,24 +379,39 @@ Assign each column of `X` to the column `j` of `C` of lowest score
 unless `raw`. `C` and `cnorm` are on the backend of `X`.
 """
 function assign_scored(
-    C::AbstractMatrix{T},
-    cnorm::AbstractVector{T},
-    X::AbstractMatrix;
-    raw::Bool=false,
-    chunk_size::Union{Nothing,Integer}=nothing,
-    kernels::Bool=false,
-) where {T}
+        C::AbstractMatrix{T},
+        cnorm::AbstractVector{T},
+        X::AbstractMatrix;
+        raw::Bool = false,
+        chunk_size::Union{Nothing, Integer} = nothing,
+        kernels::Bool = false,
+    ) where {T}
     d, k = size(C)
     backend = KA.get_backend(X)
     n = size(X, 2)
     labels = KA.zeros(backend, Int, n)
     distances = KA.zeros(backend, T, n)
-    ws = make_workspace(T, backend, kernels, d, k, chunk_size; max_points=n)
+    direct = X isa DenseMatrix{T}
+    ws = make_workspace(
+        T, backend, kernels, d, k, chunk_size; max_points = n, minimal = direct
+    )
     chunk = chunk_length(ws)
     for first in 1:chunk:n
         m = min(chunk, n - first + 1)
-        load_points!(ws, X, 1:n, first, m)
-        assign_block!(ws, m, C, cnorm; raw)
+        if direct
+            assign_block!(
+                ws,
+                m,
+                C,
+                cnorm;
+                raw,
+                need_objective = false,
+                rows = view(X, :, first:(first + m - 1)),
+            )
+        else
+            load_points!(ws, X, 1:n, first, m)
+            assign_block!(ws, m, C, cnorm; raw, need_objective = false)
+        end
         copyto!(labels, first, ws.labels, 1, m)
         copyto!(distances, first, ws.distances, 1, m)
     end

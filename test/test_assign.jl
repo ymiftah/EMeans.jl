@@ -13,9 +13,9 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
         labels, dists = assign(C, X)
         @test labels == nearest
         @test dists isa Vector{Float32}
-        @test dists ≈ [D[nearest[i], i] for i in 1:500] rtol = 1e-4
+        @test dists ≈ [D[nearest[i], i] for i in 1:500] rtol = 1.0e-4
         # The chunk size changes memory use, not the result.
-        chunked_labels, chunked_dists = assign(C, X; chunk_size=7)
+        chunked_labels, chunked_dists = assign(C, X; chunk_size = 7)
         @test chunked_labels == labels && chunked_dists ≈ dists
         # Float64 stays; every other element type is computed in Float32.
         wide_labels, wide_dists = assign(Float64.(C), Float64.(X))
@@ -30,38 +30,54 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
         # expanded form ‖c‖² − 2⟨x, c⟩ + ‖x‖² is exact.
         centers = Float32[0 1]
         query = Float32[0.5 + 2.0f0^-12 0.5 - 2.0f0^-12 0.5]
-        labels, dists = assign(centers, query; chunk_size=1)
+        labels, dists = assign(centers, query; chunk_size = 1)
         @test labels == [2, 1, 1]                   # an exact tie goes to the lowest label
-        @test dists ≈ vec(minimum(all_distances(centers, query); dims=1)) atol = 1e-7
+        @test dists ≈ vec(minimum(all_distances(centers, query); dims = 1)) atol = 1.0e-7
     end
 
     @testset "runner-up" begin
         # Centroid blocks smaller than k, as for very large k.
-        ws = AssignWorkspace{Float32}(7, 23, 500; centroid_block=5)
+        ws = AssignWorkspace{Float32}(7, 23, 500; centroid_block = 5)
         cnorm = column_norms!(Vector{Float32}(undef, 23), C)
         ws.rows .= X
-        assign_block!(ws, 500, C, cnorm; second=true)
+        assign_block!(ws, 500, C, cnorm; second = true)
         @test ws.labels == nearest
         @test ws.second_labels == getindex.(order, 2)
-        @test ws.second_distances ≈ [D[order[i][2], i] for i in 1:500] rtol = 1e-3
+        @test ws.second_distances ≈ [D[order[i][2], i] for i in 1:500] rtol = 1.0e-3
         # Three centroids at the same distance: the nearest is the lowest
         # label and the runner-up the next one.
         triplets = hcat(C[:, 3], C, C[:, 3])
         wt = AssignWorkspace{Float32}(7, 25, 1)
         wt.rows .= C[:, 3]
         norms = column_norms!(zeros(Float32, 25), triplets)
-        assign_block!(wt, 1, triplets, norms; second=true)
+        assign_block!(wt, 1, triplets, norms; second = true)
         @test (wt.labels[1], wt.second_labels[1]) == (1, 4)
         # A single centroid has no runner-up.
         w1 = AssignWorkspace{Float32}(7, 1, 10)
         w1.rows .= X[:, 1:10]
-        assign_block!(w1, 10, C[:, 1:1], cnorm[1:1]; second=true)
+        assign_block!(w1, 10, C[:, 1:1], cnorm[1:1]; second = true)
         @test all(iszero, w1.second_labels) && all(isinf, w1.second_distances)
+        # Single-block fast path matches the blocked path identically across
+        # (second, raw) combinations and ties.
+        ws_single = AssignWorkspace{Float32}(7, 23, 500)
+        ws_blocked = AssignWorkspace{Float32}(7, 23, 500; centroid_block = 5)
+        ws_single.rows .= X
+        ws_blocked.rows .= X
+        for second in (false, true), raw in (false, true)
+            assign_block!(ws_single, 500, C, cnorm; second, raw)
+            assign_block!(ws_blocked, 500, C, cnorm; second, raw)
+            @test ws_single.labels == ws_blocked.labels
+            @test ws_single.distances == ws_blocked.distances
+            if second
+                @test ws_single.second_labels == ws_blocked.second_labels
+                @test ws_single.second_distances == ws_blocked.second_distances
+            end
+        end
     end
 
     @testset "invalid arguments" begin
         @test_throws DimensionMismatch assign(C, randn(Float32, 6, 10))
-        @test_throws ArgumentError assign(C, X; chunk_size=0)
+        @test_throws ArgumentError assign(C, X; chunk_size = 0)
         # A point with a NaN has no nearest centroid; nor has one with an
         # infinite value, whose distance is not a number.
         for value in (NaN32, Inf32)
@@ -97,9 +113,9 @@ end
     removal = zeros(Float32, k)
     accumulate_block!(sums, counts, axis_sums, rows, labels, centers, unit, removal, d1, d2)
     @test counts == [count(==(j), labels) for j in 1:k]
-    @test sums ≈ expected_sums rtol = 1e-4
-    @test axis_sums ≈ expected_axis rtol = 1e-3
-    @test removal ≈ expected_removal rtol = 1e-3
+    @test sums ≈ expected_sums rtol = 1.0e-4
+    @test axis_sums ≈ expected_axis rtol = 1.0e-3
+    @test removal ≈ expected_removal rtol = 1.0e-3
 
     # Sums and counts alone, accumulated in Float64 as for very large batches.
     wide_sums, wide_counts = zeros(Float64, d, k), zeros(Float64, k)

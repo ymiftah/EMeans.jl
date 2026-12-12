@@ -1,12 +1,16 @@
-# The KernelAbstractions.jl path against the threaded host path. JLArrays is a
-# CPU stand-in for a GPU array type: it runs kernels through its own backend
-# and rejects element-by-element indexing, as a GPU array does. The Python
+# The KernelAbstractions.jl path against the threaded host path, on the device
+# described by `DEVICE` (a named tuple, set by the includer): `array` moves a
+# host array to the device, `type` is the device array type, `backend` its
+# KernelAbstractions backend, and `float64` tells whether it computes in
+# Float64. test/runtests.jl uses JLArrays, a CPU stand-in for a GPU array
+# type: it runs kernels through its own backend and rejects element-by-element
+# indexing, as a GPU array does; test/metal/runtests.jl uses Metal. The Python
 # reference has no counterpart: its GPU code is a separate PyTorch class.
-using JLArrays: JLArray, JLBackend
 using KernelAbstractions: KernelAbstractions
 using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
 
-@testset "backends" begin
+@testset "backends on $(DEVICE.name)" begin
+    DeviceArray = DEVICE.type
     rng = MersenneTwister(40)
     X = blobs(rng, 8, 30, 200)
     n = size(X, 2)
@@ -16,23 +20,26 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         labels, dists = assign(C, X)
         # Kernels on the CPU, on a device, and host centroids for device data.
         for (centers, data, kwargs) in (
-            (C, X, (; kernels=true)),
-            (JLArray(C), JLArray(X), (; chunk_size=999)),
-            (C, JLArray(X), (;)),
-        )
+                (C, X, (; kernels = true)),
+                (DEVICE.array(C), DEVICE.array(X), (; chunk_size = 999)),
+                (C, DEVICE.array(X), (;)),
+            )
             l, d = assign(centers, data; kwargs...)
             @test Array(l) == labels && Array(d) ≈ dists
         end
-        device_labels, device_dists = assign(JLArray(C), JLArray(X))
-        @test device_labels isa JLArray{Int} && device_dists isa JLArray{Float32}
-        @test assign(JLArray(Float64.(C)), JLArray(Float64.(X)))[2] isa JLArray{Float64}
+        device_labels, device_dists = assign(DEVICE.array(C), DEVICE.array(X))
+        @test device_labels isa DeviceArray{Int} && device_dists isa DeviceArray{Float32}
+        DEVICE.float64 &&
+            @test assign(DEVICE.array(Float64.(C)), DEVICE.array(Float64.(X)))[2] isa
+            DeviceArray{Float64}
         # Ties go to the lowest label on the kernel path as well.
         twins = hcat(C[:, 3], C, C[:, 3])
-        @test Array(assign(JLArray(twins), JLArray(twins))[1])[[1, 4, end]] == [1, 1, 1]
+        @test Array(assign(DEVICE.array(twins), DEVICE.array(twins))[1])[[1, 4, end]] ==
+            [1, 1, 1]
         bad = copy(X)
         bad[2, 17] = NaN32
-        @test_throws ArgumentError assign(JLArray(C), JLArray(bad))
-        @test_throws ArgumentError assign(JLArray(C), JLArray(X); chunk_size=0)
+        @test_throws ArgumentError assign(DEVICE.array(C), DEVICE.array(bad))
+        @test_throws ArgumentError assign(DEVICE.array(C), DEVICE.array(X); chunk_size = 0)
     end
 
     @testset "runner-up and batch statistics" begin
@@ -40,55 +47,59 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         C = randn(rng, Float32, d, k)
         unit = randn(rng, Float32, d, k)
         host = EMeans.AssignWorkspace{Float32}(d, k, m)
-        device = KernelWorkspace{Float32}(JLBackend(), d, k, m)
+        device = KernelWorkspace{Float32}(DEVICE.backend, d, k, m)
         load_points!(host, X, 1:n, 101, m)
-        load_points!(device, JLArray(X), 1:n, 101, m)
+        load_points!(device, DEVICE.array(X), 1:n, 101, m)
         @test Array(device.rows) == host.rows
         cnorm = EMeans.column_norms!(zeros(Float32, k), C)
-        EMeans.assign_block!(host, m, C, cnorm; second=true)
-        EMeans.assign_block!(device, m, JLArray(C), JLArray(cnorm); second=true)
-        @test (Array(device.labels), Array(device.second_labels)) ==
+        EMeans.assign_block!(host, m, C, cnorm; second = true)
+        EMeans.assign_block!(device, m, DEVICE.array(C), DEVICE.array(cnorm); second = true)
+        @test (Array(device.labels)[1:m], Array(device.second_labels)) ==
             (host.labels, host.second_labels)
         @test Array(device.distances) ≈ host.distances
         @test Array(device.second_distances) ≈ host.second_distances
         # Three centroids at the same distance: the lowest label, then the next.
-        triplets = JLArray(hcat(C[:, 3], C, C[:, 3]))
-        tied = KernelWorkspace{Float32}(JLBackend(), d, k + 2, 1)
-        copyto!(tied.rows, JLArray(C[:, 3:3]))
-        norms = EMeans.column_norms!(JLArray(zeros(Float32, k + 2)), triplets)
-        EMeans.assign_block!(tied, 1, triplets, norms; second=true)
-        @test (Array(tied.labels), Array(tied.second_labels)) == ([1], [4])
+        triplets = DEVICE.array(hcat(C[:, 3], C, C[:, 3]))
+        tied = KernelWorkspace{Float32}(DEVICE.backend, d, k + 2, 1)
+        copyto!(tied.rows, DEVICE.array(C[:, 3:3]))
+        norms = EMeans.column_norms!(DEVICE.array(zeros(Float32, k + 2)), triplets)
+        EMeans.assign_block!(tied, 1, triplets, norms; second = true)
+        @test (Array(tied.labels)[1:1], Array(tied.second_labels)) == ([1], [4])
 
         sums, counts = zeros(Float32, d, k), zeros(Float32, k)
         axis_sums, removal = zeros(Float32, d, k), zeros(Float32, k)
         accumulate_loaded!(host, m, sums, counts, axis_sums, C, unit, removal)
-        on_device = map(JLArray ∘ zero, (sums, counts, axis_sums, removal))
+        on_device = map(DEVICE.array ∘ zero, (sums, counts, axis_sums, removal))
         accumulate_loaded!(
-            device, m, on_device[1:3]..., JLArray(C), JLArray(unit), on_device[4]
+            device, m, on_device[1:3]..., DEVICE.array(C), DEVICE.array(unit), on_device[4]
         )
         dsums, dcounts, daxis, dremoval = Array.(on_device)
         @test dcounts == counts && dsums ≈ sums
-        @test daxis ≈ axis_sums rtol = 1e-4
-        @test dremoval ≈ removal rtol = 1e-4
+        @test daxis ≈ axis_sums rtol = 1.0e-4
+        @test dremoval ≈ removal rtol = 1.0e-4
     end
 
-    @testset "emeans: $revival revival, $nepochs passes, $T" for (revival, nepochs, T) in (
+    cases = (
         (:cost, 1, Float32),        # every revival is in the last pass: handover
         (:cost, 2.5, Float64),
         (0.1, 2.5, Float32),
         (:none, 1, Float32),
     )
+    @testset "emeans: $revival revival, $nepochs passes, $T" for (revival, nepochs, T) in
+        filter(
+            c -> DEVICE.float64 || c[3] === Float32, cases
+        )
         data = T.(X)
         run(points; kwargs...) =
-            emeans(points, 30; revival, nepochs, rng=MersenneTwister(3), kwargs...)
-        host, device = run(data), run(JLArray(data))
-        @test device.centers isa JLArray{T}
+            emeans(points, 30; revival, nepochs, rng = MersenneTwister(3), kwargs...)
+        host, device = run(data), run(DEVICE.array(data))
+        @test device.centers isa DeviceArray{T}
         @test device.assignments isa Vector{Int}
         @test (revival === :none) == (host.nsplits == 0)
         # The kernels on the CPU as well, in Float32. A Float64 model keeps
         # its precision through the kernels.
-        others = T === Float32 ? (device, run(data; kernels=true)) : (device,)
-        rtol = T === Float32 ? 1e-4 : 1e-10
+        others = T === Float32 ? (device, run(data; kernels = true)) : (device,)
+        rtol = T === Float32 ? 1.0e-4 : 1.0e-10
         for other in others
             @test assignments(other) == assignments(host)
             @test (counts(other), other.nsplits) == (counts(host), host.nsplits)
@@ -102,51 +113,131 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
     end
 
     @testset "options on a device" begin
-        Xd = JLArray(X)
+        Xd = DEVICE.array(X)
         seeds = collect(1:200:n)
         run(data; kwargs...) =
-            emeans(data, 30; nepochs=2, rng=MersenneTwister(5), kwargs...)
-        by_index = run(Xd; init=seeds)
+            emeans(data, 30; nepochs = 2, rng = MersenneTwister(5), kwargs...)
+        by_index = run(Xd; init = seeds)
         # Initial centroids given as a host matrix are moved to the device.
-        @test Array(by_index.centers) == Array(run(Xd; init=X[:, seeds]).centers)
-        unlabelled = run(Xd; init=seeds, capture_assignments=false)
+        @test Array(by_index.centers) == Array(run(Xd; init = X[:, seeds]).centers)
+        unlabelled = run(Xd; init = seeds, capture_assignments = false)
         @test unlabelled.assignments === nothing &&
             unlabelled.objective == by_index.objective
-        @test Array(run(view(Xd, :, 1:n); init=seeds).centers) == Array(by_index.centers)
-        subset = run(Xd; max_points_per_centroid=50)
-        @test assignments(subset) == assignments(run(X; max_points_per_centroid=50))
-        @test assign(by_index, Xd)[1] isa JLArray{Int}
+        @test Array(run(view(Xd, :, 1:n); init = seeds).centers) == Array(by_index.centers)
+        subset = run(Xd; max_points_per_centroid = 50)
+        host_subset = run(X; max_points_per_centroid = 50)
+        # Across 25 Float32 revivals, a 1-ULP GEMM rounding difference between
+        # cuBLAS and OpenBLAS can permute tied cluster IDs; compare the trained
+        # mask, sorted counts, and objective.
+        @test iszero.(assignments(subset)) == iszero.(assignments(host_subset))
+        @test sort(counts(subset)) == sort(counts(host_subset))
+        @test subset.objective ≈ host_subset.objective rtol = 1.0e-4
+        @test assign(by_index, Xd)[1] isa DeviceArray{Int}
         km = KmeansResult(by_index, Xd)
         @test km.centers isa Matrix{Float32}
-        @test km.totalcost ≈ sum(Float64, assign(by_index, X)[2]) rtol = 1e-2
+        @test km.totalcost ≈ sum(Float64, assign(by_index, X)[2]) rtol = 1.0e-2
         bad = copy(X)
         bad[1, 1] = NaN32
-        @test_throws ArgumentError emeans(JLArray(bad), 30; init=collect(2:31))
+        @test_throws ArgumentError emeans(DEVICE.array(bad), 30; init = collect(2:31))
     end
 
     @testset "caller-driven loop on a device" begin
         # Shuffled once: the loop below feeds the points in storage order.
         X = X[:, randperm(MersenneTwister(8), n)]
-        st = EmeansState(8, 30, n; backend=JLBackend(), rng=MersenneTwister(7))
-        host = EmeansState(8, 30, n; rng=MersenneTwister(7))
+        st = EmeansState(8, 30, n; backend = DEVICE.backend, rng = MersenneTwister(7))
+        host = EmeansState(8, 30, n; rng = MersenneTwister(7))
         begin!(st, X[:, 1:30])                       # host initial centroids are moved
         begin!(host, X[:, 1:30])
         @test_throws ArgumentError accumulate!(st, X[:, 1:10])      # batch on the host
-        @test_throws ArgumentError accumulate!(host, JLArray(X[:, 1:10]))
+        @test_throws ArgumentError accumulate!(host, DEVICE.array(X[:, 1:10]))
         batch_size = st.recipe.batch_size
         same_labels = true
         for rows in st.recipe.epoch_rows
             for first in 1:batch_size:rows
                 columns = first:min(first + batch_size - 1, rows)
                 same_labels &=
-                    step!(st, JLArray(X[:, columns])) == step!(host, X[:, columns])
+                    step!(st, DEVICE.array(X[:, columns])) == step!(host, X[:, columns])
             end
             end_epoch!(st)
             end_epoch!(host)
         end
         @test same_labels
-        @test finalize!(st) isa JLArray{Float32}
-        @test Array(finalize!(st)) ≈ finalize!(host) rtol = 1e-4
+        @test finalize!(st) isa DeviceArray{Float32}
+        @test Array(finalize!(st)) ≈ finalize!(host) rtol = 1.0e-4
         @test st.nsplits == host.nsplits
+    end
+
+    @testset "accumulate against the host, axes=$axes removal=$removal" for (
+            axes, removal,
+        ) in Iterators.product(
+            (false, true), (false, true)
+        )
+        # A block shorter than the buffer, clusters 16:20 without points, two
+        # calls into sums that start away from zero, and margins that are not
+        # finite: one point with a single centroid to choose from.
+        d, k, chunk, len = 6, 20, 300, 217
+        rows = randn(rng, Float32, d, len)
+        labels = rand(rng, 1:15, len)
+        labels[1:3] .= (15, 1, 15)
+        distances, second = rand(rng, Float32, len), rand(rng, Float32, len) .+ 1
+        second[[5, 6]] .= (Inf32, NaN32)
+        C, unit = randn(rng, Float32, d, k), randn(rng, Float32, d, k)
+        host = EMeans.AssignWorkspace{Float32}(d, k, chunk)
+        device = KernelWorkspace{Float32}(DEVICE.backend, d, k, chunk)
+        for (ws, move) in ((host, identity), (device, DEVICE.array))
+            load_points!(ws, move(rows), 1:len, 1, len)
+            EMeans.set_labels!(ws, labels, len)
+            copyto!(ws.distances, 1, move(distances), 1, len)
+            copyto!(ws.second_distances, 1, move(second), 1, len)
+        end
+        start() = (
+            ones(Float32, d, k),
+            fill(2.0f0, k),
+            axes ? fill(0.5f0, d, k) : nothing,
+            removal ? fill(0.25f0, k) : nothing,
+        )
+        on_host = start()
+        on_device = map(x -> x === nothing ? nothing : DEVICE.array(x), start())
+        for _ in 1:2
+            accumulate_loaded!(host, len, on_host[1:3]..., C, unit, on_host[4])
+            accumulate_loaded!(
+                device,
+                len,
+                on_device[1:3]...,
+                DEVICE.array(C),
+                DEVICE.array(unit),
+                on_device[4],
+            )
+        end
+        @test Array(on_device[2]) == on_host[2]
+        @test on_host[2][16:20] == fill(2.0f0, 5)
+        @test Array(on_device[1]) ≈ on_host[1] rtol = 1.0e-5
+        axes && @test Array(on_device[3]) ≈ on_host[3] rtol = 1.0e-4 atol = 1.0e-5
+        removal && @test Array(on_device[4]) ≈ on_host[4] rtol = 1.0e-5
+        @test (on_device[3] === nothing) == !axes
+    end
+
+    @testset "balanced and spherical on the device" begin
+        rng = MersenneTwister(60)
+        n, k = 6000, 16
+        B = randn(rng, Float32, 6, n) .* ifelse.(rand(rng, 1, n) .< 0.6, 0.4f0, 2.0f0)
+        host = emeans_balanced(B, k; nepochs = 6, rng = MersenneTwister(1))
+        device = emeans_balanced(DEVICE.array(B), k; nepochs = 6, rng = MersenneTwister(1))
+        @test device.centers isa DeviceArray{Float32}
+        @test mean(assignments(device) .== assignments(host)) > 0.98
+        @test Array(device.centers) ≈ host.centers rtol = 1.0e-2
+        @test device.bias ≈ host.bias rtol = 1.0e-2 atol = 1.0e-2
+
+        init = collect(1:200:n)[1:k]
+        kwargs = (; init, spherical = true, nepochs = 2, rng = MersenneTwister(2))
+        host = emeans(B, k; kwargs...)
+        kwargs = (; init, spherical = true, nepochs = 2, rng = MersenneTwister(2))
+        device = emeans(DEVICE.array(B), k; kwargs...)
+        @test assignments(device) == assignments(host)
+        @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
+        @test device.objective ≈ host.objective rtol = 1.0e-4
+        sim, hsim = assign(device, DEVICE.array(B)), assign(host, B)
+        @test Array(sim[1]) == hsim[1]
+        @test Array(sim[2]) ≈ hsim[2] rtol = 1.0e-4
     end
 end

@@ -25,7 +25,7 @@ With ``n`` points, ``k`` clusters, ``T`` passes (`nepochs`), and batch size ``B`
 | Batch size (`:quality`) | ``B = 0.00181075\, k^{-0.023788}\, n^{1.028066}\, T^{0.900220}`` |
 | Initial step size | ``\alpha_0 = 1.1171\, k^{-0.5596}\, B^{0.9644}\, n^{-0.4310}\, T^{-0.1379}`` |
 
-``B`` is rounded to the nearest power of two and capped near ``n/2``; ``\alpha_0`` is clamped to ``[10^{-4}, 1]``. Inspect the resolved plan without training using [`Recipe`](@ref):
+``B`` is rounded to the nearest power of two and capped near ``n/2``; ``\alpha_0`` is clamped to ``[10^{-4}, 1]``. Inspect the resolved plan without training using [`EMeans.Recipe`](@ref):
 
 ```@example guide
 using EMeans, Random
@@ -81,7 +81,7 @@ r = emeans(X, 100; batch_size=1024, alpha0=0.05)
 | `assign(r, Xnew)` | Returns `(labels, distances)` to the nearest final centroid (or similarities if `spherical=true`) |
 | `r.objective` | Per-pass objective measured while centroids move |
 | `r.stats` | Per-pass [`EpochStats`](@ref) (`objective`, `time`, `imbalance`, `nsplits`) |
-| `r.recipe` | Resolved [`Recipe`](@ref) |
+| `r.recipe` | Resolved [`EMeans.Recipe`](@ref) |
 | `r.nsplits` | Total number of cluster revivals |
 
 `assignments(r)` comes from the last pass at no extra cost, while centroids are still moving. For exact nearest-centroid labels, call `assign(r, X)`. For code expecting a `Clustering.KmeansResult`, convert with `KmeansResult(r, X)`.
@@ -124,24 +124,24 @@ d, k, n = 8, 20, 4_000
 Y = randn(MersenneTwister(2), Float32, d, n)
 
 st = EmeansState(d, k, n; nepochs=3, rng=MersenneTwister(3))
-begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
+EMeans.begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
 
 shuffler = MersenneTwister(5)
 for rows in st.recipe.epoch_rows
     order = randperm(shuffler, n)[1:rows]
     for first in 1:st.recipe.batch_size:rows
         idx = order[first:min(first + st.recipe.batch_size - 1, rows)]
-        step!(st, Y[:, idx])          # load batch from disk or move to GPU here
+        EMeans.step!(st, Y[:, idx])   # load batch from disk or move to GPU here
     end
-    end_epoch!(st)
+    EMeans.end_epoch!(st)
 end
-centers = finalize!(st)
+centers = EMeans.finalize!(st)
 size(centers)
 ```
 
 - Pass `backend=KernelAbstractions.get_backend(sample_gpu_array)` to `EmeansState` to train on a GPU, then send each batch on that device.
 - Each pass must supply `st.recipe.epoch_rows[pass]` points in batches of `st.recipe.batch_size` (the last batch holds the remainder).
-- If a single batch is too large for memory, call [`accumulate!`](@ref) on sub-batches and then [`update!`](@ref) once with the last returned [`BatchStats`](@ref).
+- If a single batch is too large for memory, call [`EMeans.accumulate!`](@ref) on sub-batches and then [`EMeans.update!`](@ref) once with the last returned [`BatchStats`](@ref).
 
 ## How it works
 

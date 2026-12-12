@@ -10,10 +10,10 @@ const POLISH_U_CAP = 0.02
 const POLISH_FRACTION = 0.4
 
 "Default relative size of the perturbation that splits a centroid."
-const SPLIT_EPS = 1e-4
+const SPLIT_EPS = 1.0e-4
 
 "Floor of the schedule when it widens the capacity cap."
-const CAP_SCALE_FLOOR = 1e-6
+const CAP_SCALE_FLOOR = 1.0e-6
 
 "`0.5 (1 + cos(π step / total))`: 1 at step 0, down to 0 at `total`."
 function cosine_scale(step::Integer, total::Integer)
@@ -29,10 +29,10 @@ bias schedule (floored at `$CAP_SCALE_FLOOR`), so the cap widens as the bias
 step shrinks. Without it the cap is `ceil(factor · batch / k)` throughout.
 """
 function cap_rows(
-    batch::Integer, k::Integer, factor::Real, scale::Real=1.0; anneal::Bool=true
-)
+        batch::Integer, k::Integer, factor::Real, scale::Real = 1.0; anneal::Bool = true
+    )
     anneal && (factor = factor / max(scale, CAP_SCALE_FLOOR))
-    return max(1, ceil(Int, min(factor, 1e9) * batch / k))
+    return max(1, ceil(Int, min(factor, 1.0e9) * batch / k))
 end
 
 """
@@ -41,7 +41,7 @@ end
 Split the pass budget into training passes and polish passes. By default
 `round($POLISH_FRACTION · nepochs)` passes are polish passes.
 """
-function split_epochs(nepochs::Integer, polish_epochs::Union{Nothing,Integer}=nothing)
+function split_epochs(nepochs::Integer, polish_epochs::Union{Nothing, Integer} = nothing)
     nepochs >= 1 || throw(ArgumentError("nepochs must be positive, got $nepochs"))
     polish = if polish_epochs === nothing
         floor(Int, POLISH_FRACTION * nepochs + 0.5)
@@ -83,7 +83,7 @@ struct BalancedRecipe
     nepochs::Int
     train_epochs::Int
     polish_epochs::Int
-    batch_law::Union{Symbol,Nothing}
+    batch_law::Union{Symbol, Nothing}
     batch_size::Int
     alpha0::Float64
     alpha0_given::Bool
@@ -103,7 +103,7 @@ struct BalancedRecipe
     cap_anneal::Bool
     cap_phase::Symbol
     unused_threshold::Float64
-    inplace_quantile::Union{Nothing,Float64}
+    inplace_quantile::Union{Nothing, Float64}
     donor_rule::Symbol
     split_eps::Float64
 end
@@ -137,29 +137,29 @@ const BALANCED_KEYWORDS = (
 )
 
 function BalancedRecipe(
-    n::Integer,
-    d::Integer,
-    k::Integer;
-    nepochs::Integer=25,
-    polish_epochs::Union{Nothing,Integer}=nothing,
-    batch_law::Symbol=:quality,
-    batch_size::Union{Nothing,Integer}=nothing,
-    alpha0::Union{Nothing,Real}=nothing,
-    alpha_min_factor::Real=0.0,
-    u::Real=0.02,
-    polish_u_cap::Union{Nothing,Real}=POLISH_U_CAP,
-    lower_factor::Real=1.0,
-    upper_factor::Real=1.0,
-    cap::Bool=true,
-    cap_factor::Real=2.0,
-    cap_rounds::Integer=2,
-    cap_anneal::Bool=true,
-    cap_phase::Symbol=:both,
-    unused_threshold::Real=UNUSED_THRESHOLD,
-    inplace_quantile::Union{Nothing,Real}=0.5,
-    donor_rule::Symbol=:proportional,
-    split_eps::Real=SPLIT_EPS,
-)
+        n::Integer,
+        d::Integer,
+        k::Integer;
+        nepochs::Integer = 25,
+        polish_epochs::Union{Nothing, Integer} = nothing,
+        batch_law::Symbol = :quality,
+        batch_size::Union{Nothing, Integer} = nothing,
+        alpha0::Union{Nothing, Real} = nothing,
+        alpha_min_factor::Real = 0.0,
+        u::Real = 0.02,
+        polish_u_cap::Union{Nothing, Real} = POLISH_U_CAP,
+        lower_factor::Real = 1.0,
+        upper_factor::Real = 1.0,
+        cap::Bool = true,
+        cap_factor::Real = 2.0,
+        cap_rounds::Integer = 2,
+        cap_anneal::Bool = true,
+        cap_phase::Symbol = :both,
+        unused_threshold::Real = UNUSED_THRESHOLD,
+        inplace_quantile::Union{Nothing, Real} = 0.5,
+        donor_rule::Symbol = :proportional,
+        split_eps::Real = SPLIT_EPS,
+    )
     n >= 1 || throw(ArgumentError("n must be positive, got $n"))
     d >= 1 || throw(ArgumentError("d must be positive, got $d"))
     k >= 1 || throw(ArgumentError("k must be positive, got $k"))
@@ -168,12 +168,12 @@ function BalancedRecipe(
     law = batch_law === :auto ? :quality : resolve_batch_law(batch_law, d)
     (
         isfinite(lower_factor) &&
-        isfinite(upper_factor) &&
-        0 < lower_factor <= 1 <= upper_factor
+            isfinite(upper_factor) &&
+            0 < lower_factor <= 1 <= upper_factor
     ) || throw(
         ArgumentError(
             "the size band needs 0 < lower_factor ≤ 1 ≤ upper_factor, got " *
-            "$lower_factor and $upper_factor",
+                "$lower_factor and $upper_factor",
         ),
     )
     cap_phase in (:both, :train, :polish) ||

@@ -72,16 +72,16 @@ The keywords are the settings of [`emeans_balanced`](@ref), plus `eltype`,
 `backend` and `kernels` as in [`EmeansState`](@ref).
 """
 mutable struct BalancedEmeansState{
-    T<:AbstractFloat,
-    A<:AbstractFloat,
-    R<:AbstractRNG,
-    B,
-    M<:AbstractMatrix{T},
-    V<:AbstractVector{T},
-    MA<:AbstractMatrix{A},
-    VA<:AbstractVector{A},
-    W<:AbstractWorkspace{T},
-}
+        T <: AbstractFloat,
+        A <: AbstractFloat,
+        R <: AbstractRNG,
+        B,
+        M <: AbstractMatrix{T},
+        V <: AbstractVector{T},
+        MA <: AbstractMatrix{A},
+        VA <: AbstractVector{A},
+        W <: AbstractWorkspace{T},
+    }
     const recipe::BalancedRecipe
     const rng::R
     const backend::B
@@ -91,7 +91,7 @@ mutable struct BalancedEmeansState{
     const bias::Vector{T}
     const lam::Vector{T}
     const mu::Vector{T}
-    distance_scale::Union{Nothing,Float64}
+    distance_scale::Float64         # NaN until the first batch sets the scale
     # Statistics of the batch.
     const batch_sums::MA
     const batch_counts::VA
@@ -119,20 +119,21 @@ mutable struct BalancedEmeansState{
     start_time::Float64
     const stats::Vector{BalancedEpochStats}
     const cap_stats::CapStats
+    const cap_ws::CapWorkspace{T}
     const workspace::W
 end
 
 function BalancedEmeansState(
-    d::Integer,
-    k::Integer,
-    n::Integer;
-    chunk_size::Union{Nothing,Integer}=nothing,
-    eltype::Type{<:AbstractFloat}=Float32,
-    rng::AbstractRNG=Random.default_rng(),
-    backend=KA.CPU(),
-    kernels::Bool=false,
-    kwargs...,
-)
+        d::Integer,
+        k::Integer,
+        n::Integer;
+        chunk_size::Union{Nothing, Integer} = nothing,
+        eltype::Type{<:AbstractFloat} = Float32,
+        rng::AbstractRNG = Random.default_rng(),
+        backend = KA.CPU(),
+        kernels::Bool = false,
+        kwargs...,
+    )
     T = eltype
     T in (Float32, Float64) || throw(ArgumentError("eltype must be Float32 or Float64"))
     recipe = BalancedRecipe(n, d, k; kwargs...)
@@ -142,7 +143,7 @@ function BalancedEmeansState(
     usage = fill!(KA.zeros(backend, T, k), T(INIT_USAGE))
     batch_sums = KA.zeros(backend, A, d, k)
     batch_counts = KA.zeros(backend, A, k)
-    workspace = make_workspace(T, backend, kernels, d, k, chunk_size; max_points=batch)
+    workspace = make_workspace(T, backend, kernels, d, k, chunk_size; max_points = batch)
     return BalancedEmeansState{
         T,
         A,
@@ -162,7 +163,7 @@ function BalancedEmeansState(
         zeros(T, k),
         zeros(T, k),
         zeros(T, k),
-        nothing,
+        NaN,
         batch_sums,
         batch_counts,
         KA.zeros(backend, T, k),
@@ -186,6 +187,7 @@ function BalancedEmeansState(
         0.0,
         BalancedEpochStats[],
         CapStats(0, 0, 0, 0, 0),
+        CapWorkspace{T}(k, batch, chunk_length(workspace)),
         workspace,
     )
 end
@@ -225,7 +227,7 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(initial_centers)), " *
-            "expected $(size(st.centers))",
+                "expected $(size(st.centers))",
         ),
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
@@ -242,9 +244,7 @@ end
 rows_energy(ws::KernelWorkspace, len::Integer) = Float64(sum(abs2, view(ws.rows, :, 1:len)))
 
 "Overwrite the workspace labels with `labels[first:first+len-1]`."
-function set_labels!(
-    ws::AbstractWorkspace, labels::Vector{Int}, first::Integer, len::Integer
-)
+function set_labels!(ws::AssignWorkspace, labels::Vector{Int}, first::Integer, len::Integer)
     copyto!(ws.labels, 1, labels, first, len)
     return nothing
 end
@@ -276,7 +276,7 @@ function step!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
     KA.get_backend(X) == st.backend || throw(
         ArgumentError(
             "the batch is on $(KA.get_backend(X)), the model on $(st.backend); " *
-            "move the batch first",
+                "move the batch first",
         ),
     )
     return copy(train_batch!(st, X, axes(X, 2)))
@@ -300,7 +300,7 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     length(index) == batch || throw(
         ArgumentError(
             "a batch needs exactly $batch points, got $(length(index)): the " *
-            "capacity cap ranks whole batches",
+                "capacity cap ranks whole batches",
         ),
     )
     training, scale, alpha = balanced_schedule(recipe, st.step)
@@ -312,7 +312,7 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
             k,
             recipe.cap_factor * recipe.upper_factor,
             scale;
-            anneal=recipe.cap_anneal,
+            anneal = recipe.cap_anneal,
         )
     else
         batch
@@ -326,7 +326,15 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     for first in 1:chunk:batch
         len = min(chunk, batch - first + 1)
         load_points!(ws, X, index, first, len)
-        assign_block!(ws, len, st.centers, st.center_norms; second=capping, raw=true)
+        assign_block!(
+            ws,
+            len,
+            st.centers,
+            st.center_norms;
+            second = capping,
+            raw = true,
+            need_objective = false,
+        )
         energy += rows_energy(ws, len)
         copyto!(codes, first, ws.labels, 1, len)
         copyto!(score, first, ws.distances, 1, len)
@@ -343,14 +351,12 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     @inbounds for i in 1:batch
         objective += Float64(score[i]) - (Float64(shift) - Float64(bias[codes[i]]))
     end
-    counts = label_counts(codes, k)
+    counts = label_counts!(st.cap_ws.counts, codes)
     if training
-        fill!(st.batch_sums, 0)
-        fill!(st.batch_counts, 0)
         for first in 1:chunk:batch
             len = min(chunk, batch - first + 1)
             loaded || load_points!(ws, X, index, first, len)
-            set_labels!(ws, codes, first, len)
+            set_labels_host!(ws, codes, first, len)
             accumulate_loaded!(
                 ws,
                 len,
@@ -359,7 +365,8 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
                 nothing,
                 st.centers,
                 nothing,
-                nothing,
+                nothing;
+                tally = false,
             )
         end
         if recipe.unused_threshold > 0 && (st.step + 1) % CHECK_UNUSED_EVERY == 0
@@ -370,7 +377,9 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     st.objective += objective
     st.pass_counts .+= counts
     if training
-        ema_update!(ws, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha)
+        ema_update!(
+            ws, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha; zero_batch = true
+        )
     end
     st.step += 1
     st.epoch_points += batch
@@ -384,13 +393,15 @@ again among the clusters that are not full. Returns whether the workspace was
 reused, so that it no longer holds the batch.
 """
 function cap_batch!(
-    st::BalancedEmeansState{T}, X::AbstractMatrix, index, cap::Int
-) where {T}
+        st::BalancedEmeansState{T}, X::AbstractMatrix, index, cap::Int
+    ) where {T}
     recipe = st.recipe
     k = recipe.k
+    cws = st.cap_ws
     codes, score, arrived = st.codes, st.score, st.arrived
-    margin = st.second_score .- score
-    moved = cap_first_pass!(codes, arrived, margin, st.second, cap, k)
+    margin = cws.margin
+    margin .= st.second_score .- score
+    moved = cap_first_pass!(codes, arrived, margin, st.second, cap, k, cws)
     @inbounds for i in eachindex(codes)
         arrived[i] && (score[i] = st.second_score[i])
     end
@@ -399,14 +410,14 @@ function cap_batch!(
     stats.moved += moved
     reused = false
     for _ in 1:(recipe.cap_rounds)
-        evicted = cap_round_evict!(st.full, codes, arrived, score, cap, k)
+        evicted = cap_round_evict!(st.full, codes, arrived, score, cap, k, cws)
         isempty(evicted) && break
         stats.rounds += 1
         stats.evicted += length(evicted)
         masked_search!(st, X, index, evicted)
         reused = true
     end
-    if recipe.cap_rounds > 0 && maximum(label_counts(codes, k)) > cap
+    if recipe.cap_rounds > 0 && maximum(label_counts!(cws.counts, codes)) > cap
         stats.left_over += 1
     end
     return reused
@@ -414,19 +425,20 @@ end
 
 "Give the points at `positions` of the batch their best cluster that is not full."
 function masked_search!(
-    st::BalancedEmeansState{T}, X::AbstractMatrix, index, positions::Vector{Int}
-) where {T}
+        st::BalancedEmeansState{T}, X::AbstractMatrix, index, positions::Vector{Int}
+    ) where {T}
     ws = st.workspace
-    masked = ifelse.(st.full, T(Inf), st.host_norms)
+    cws = st.cap_ws
+    masked = cws.masked_norms
+    masked .= ifelse.(st.full, T(Inf), st.host_norms)
     copyto!(st.center_norms, masked)
     columns = view(index, positions)
     chunk = chunk_length(ws)
-    labels = Vector{Int}(undef, min(chunk, length(positions)))
-    scores = Vector{T}(undef, length(labels))
+    labels, scores = cws.tmp_labels, cws.tmp_scores
     for first in 1:chunk:length(positions)
         len = min(chunk, length(positions) - first + 1)
         load_points!(ws, X, columns, first, len)
-        assign_block!(ws, len, st.centers, st.center_norms; raw=true)
+        assign_block!(ws, len, st.centers, st.center_norms; raw = true, need_objective = false)
         copyto!(labels, 1, ws.labels, 1, len)
         copyto!(scores, 1, ws.distances, 1, len)
         @inbounds for i in 1:len
@@ -445,15 +457,15 @@ Update the running distance scale `D` with the batch's mean squared distance,
 then move the bias with step `η = u · D · scale`.
 """
 function bias_step!(
-    st::BalancedEmeansState,
-    counts::Vector{Int},
-    batch_mean::Float64,
-    scale::Float64,
-    training::Bool,
-)
+        st::BalancedEmeansState,
+        counts::Vector{Int},
+        batch_mean::Float64,
+        scale::Float64,
+        training::Bool,
+    )
     recipe = st.recipe
     previous = st.distance_scale
-    distance_scale = if previous === nothing
+    distance_scale = if isnan(previous)
         batch_mean
     else
         previous * (1 - DISTANCE_SCALE_RATE) + batch_mean * DISTANCE_SCALE_RATE
