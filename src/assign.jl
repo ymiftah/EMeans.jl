@@ -30,6 +30,8 @@ function AssignWorkspace{T}(
         max_points::Integer = typemax(Int),
         minimal::Bool = false,
     ) where {T}
+    centroid_block >= 1 ||
+        throw(ArgumentError("centroid_block must be positive, got $centroid_block"))
     block = min(Int(k), Int(centroid_block))
     chunk = if chunk_size === nothing
         min(clamp(GRAM_BUDGET ÷ block, 1024, 65536), max(Int(max_points), 1))
@@ -301,13 +303,14 @@ function make_workspace(
         d,
         k,
         chunk_size;
+        centroid_block::Integer = CENTROID_BLOCK,
         max_points = typemax(Int),
         minimal::Bool = false,
     ) where {T}
     if backend isa KA.CPU && !kernels
-        return AssignWorkspace{T}(d, k, chunk_size; max_points, minimal)
+        return AssignWorkspace{T}(d, k, chunk_size; centroid_block, max_points, minimal)
     end
-    return KernelWorkspace{T}(backend, d, k, chunk_size; max_points, minimal)
+    return KernelWorkspace{T}(backend, d, k, chunk_size; centroid_block, max_points, minimal)
 end
 
 "`centers` as a `T` matrix on `backend`."
@@ -334,7 +337,7 @@ end
 one_based(A::Array) = A
 
 """
-    assign(centers, X; spherical=false, chunk_size=nothing) -> (labels, distances)
+    assign(centers, X; spherical=false, chunk_size=nothing, centroid_block=$CENTROID_BLOCK) -> (labels, distances)
 
 Assign each column of `X` to its nearest column of `centers`. Returns the
 1-based labels and the squared Euclidean distances. Equal distances go to the
@@ -348,14 +351,16 @@ similarities.
 The computation runs where `X` lives: both outputs are arrays on the backend
 of `X` (plain `Vector`s for a CPU matrix).
 
-`chunk_size` is the number of points processed at once. It changes memory use
-and speed, not the result.
+`chunk_size` is the number of points processed at once, and `centroid_block` is
+the number of centroids scored in one BLAS call (tiling the inner-product
+buffer on both CPU and GPU). Both change memory use and speed, not the result.
 """
 function assign(
         centers::AbstractMatrix{<:Real},
         X::AbstractMatrix{<:Real};
         spherical::Bool = false,
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         kernels::Bool = false,
     )
     centers, X = one_based(centers), one_based(X)
@@ -368,7 +373,9 @@ function assign(
     C = centers_on(backend, T, centers)
     cnorm = KA.zeros(backend, T, k)
     spherical || column_norms!(cnorm, C)
-    labels, distances = assign_scored(C, cnorm, X; raw = spherical, chunk_size, kernels)
+    labels, distances = assign_scored(
+        C, cnorm, X; raw = spherical, chunk_size, centroid_block, kernels
+    )
     spherical && (distances .*= T(-0.5))    # scores −2⟨x, c⟩ to similarities
     return labels, distances
 end
@@ -384,6 +391,7 @@ function assign_scored(
         X::AbstractMatrix;
         raw::Bool = false,
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         kernels::Bool = false,
     ) where {T}
     d, k = size(C)
@@ -393,7 +401,7 @@ function assign_scored(
     distances = KA.zeros(backend, T, n)
     direct = X isa DenseMatrix{T}
     ws = make_workspace(
-        T, backend, kernels, d, k, chunk_size; max_points = n, minimal = direct
+        T, backend, kernels, d, k, chunk_size; centroid_block, max_points = n, minimal = direct
     )
     chunk = chunk_length(ws)
     for first in 1:chunk:n

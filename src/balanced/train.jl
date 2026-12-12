@@ -57,7 +57,7 @@ function Base.show(io::IO, r::BalancedEmeansResult)
 end
 
 """
-    assign(r::BalancedEmeansResult, X; biased=true, chunk_size=nothing)
+    assign(r::BalancedEmeansResult, X; biased=true, chunk_size=nothing, centroid_block=$CENTROID_BLOCK)
         -> (labels, distances)
 
 Assign each column of `X` to a cluster of `r`. With `biased=true` (the
@@ -79,6 +79,7 @@ function assign_biased(
         bias::AbstractVector{<:Real},
         X::AbstractMatrix{<:Real};
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         kernels::Bool = false,
     )
     centers, bias, X = one_based(centers), one_based(bias), one_based(X)
@@ -95,7 +96,7 @@ function assign_biased(
     cnorm = KA.zeros(backend, T, k)
     column_norms!(cnorm, C)
     cnorm .+= offset
-    labels, distances = assign_scored(C, cnorm, X; chunk_size, kernels)
+    labels, distances = assign_scored(C, cnorm, X; chunk_size, centroid_block, kernels)
     distances .= max.(distances .- offset[labels], zero(T))
     return labels, distances
 end
@@ -150,8 +151,8 @@ balanced.
   `:largest` takes the largest clusters.
 - `split_eps=$SPLIT_EPS`: relative size of the perturbation separating the two
   halves of a split.
-- `max_points_per_centroid`, `capture_assignments=true`, `chunk_size`, `rng`,
-  `display=:none`: as in [`emeans`](@ref).
+- `max_points_per_centroid`, `capture_assignments=true`, `chunk_size`,
+  `centroid_block`, `rng`, `display=:none`: as in [`emeans`](@ref).
 
 Each pass visits `(n ÷ B) · B` points in a fresh random order and skips the
 rest. The centroids returned are the moving averages: there is no closing
@@ -176,6 +177,7 @@ function emeans_balanced(
         max_points_per_centroid::Union{Nothing, Integer} = nothing,
         capture_assignments::Bool = true,
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         rng::AbstractRNG = Random.default_rng(),
         display::Symbol = :none,
         kernels::Bool = false,
@@ -204,6 +206,7 @@ function emeans_balanced(
         k,
         trained;
         chunk_size,
+        centroid_block,
         eltype = T,
         rng = Random.Xoshiro(rand(rng, UInt64)),
         backend = KA.get_backend(X),

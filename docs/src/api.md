@@ -44,6 +44,14 @@ EMeans.finalize!
 BatchStats
 ```
 
+## Approximate search (IVF-Flat)
+
+```@docs
+IndexIVFFlat
+EMeans.add!
+EMeans.search_2nn
+```
+
 ## Clustering.jl interface
 
 `assignments`, `counts`, `wcounts`, `nclusters` and `KmeansResult` are

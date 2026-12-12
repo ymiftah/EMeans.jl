@@ -24,7 +24,7 @@ using Clustering:
     nclusters,
     wcounts
 
-export emeans, assign, EmeansResult, EpochStats
+export emeans, assign, EmeansResult, EpochStats, IndexIVFFlat
 export EmeansState, BatchStats
 export scheduled_alpha
 export emeans_balanced, BalancedEmeansResult, BalancedEmeansState, BalancedRecipe
@@ -35,7 +35,20 @@ export assignments, counts, nclusters, wcounts, KmeansResult
 # Low-level caller-driven loop and plan symbols: public API without polluting
 # caller namespaces with generic names like `step!`, `update!`, or `Recipe`.
 @static if VERSION >= v"1.11.0-DEV"
-    eval(Expr(:public, :Recipe, :begin!, :accumulate!, :update!, :step!, :end_epoch!, :finalize!))
+    eval(
+        Expr(
+            :public,
+            :Recipe,
+            :begin!,
+            :accumulate!,
+            :update!,
+            :step!,
+            :end_epoch!,
+            :finalize!,
+            :add!,
+            :search_2nn,
+        ),
+    )
 end
 
 const KA = KernelAbstractions
@@ -57,6 +70,7 @@ include("balanced/cap.jl")
 include("balanced/revival.jl")
 include("balanced/state.jl")
 include("balanced/train.jl")
+include("ivf.jl")
 
 @setup_workload begin
     X = Float32[
