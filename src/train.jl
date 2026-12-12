@@ -78,6 +78,7 @@ function emeans(
         capture_assignments::Bool = true,
         closing_handover::Bool = true,
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         rng::AbstractRNG = Random.default_rng(),
         display::Symbol = :none,
         kernels::Bool = false,
@@ -102,6 +103,7 @@ function emeans(
         alpha0,
         revival,
         chunk_size,
+        centroid_block,
         eltype = T,
         rng = Random.Xoshiro(rand(rng, UInt64)),
         backend = KA.get_backend(X),
@@ -160,8 +162,10 @@ function train!(
         stat = end_epoch!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
     end
-    if assignments !== nothing && second_labels !== nothing
+    handover_stats = if assignments !== nothing && second_labels !== nothing
         handover_finish!(st, X, order, last(recipe.epoch_rows), assignments, second_labels)
+    else
+        nothing
     end
     centers = finalize!(st)
     result = EmeansResult(
@@ -173,6 +177,7 @@ function train!(
         recipe,
         st.nsplits,
         spherical,
+        handover_stats,
     )
     display === :none || print_summary(result)
     return result

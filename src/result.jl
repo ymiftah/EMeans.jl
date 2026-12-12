@@ -18,6 +18,8 @@ The output of [`emeans`](@ref).
 - `nsplits`: number of cluster revivals.
 - `spherical`: whether the clustering is by direction. The centroids then have
   unit norm and the objective is the sum of `2 − 2⟨x, c⟩`.
+- `handover_stats`: `(second, searched, twins)` counts from the closing
+  handover, or `nothing` when the handover did not run.
 
 The labels are those of the last pass, taken while the centroids still moved,
 so a point is not always labelled with its nearest final centroid;
@@ -33,7 +35,9 @@ after it, and `counts` counts only those.
 type.
 """
 struct EmeansResult{
-        C <: AbstractMatrix{<:AbstractFloat}, A <: Union{Nothing, AbstractVector{Int}},
+        C <: AbstractMatrix{<:AbstractFloat},
+        A <: Union{Nothing, AbstractVector{Int}},
+        H <: Union{Nothing, NamedTuple{(:second, :searched, :twins), NTuple{3, Int}}},
     } <: ClusteringResult
     centers::C
     assignments::A
@@ -43,6 +47,7 @@ struct EmeansResult{
     recipe::Recipe
     nsplits::Int
     spherical::Bool
+    handover_stats::H
 end
 
 Clustering.wcounts(r::EmeansResult) = Float64.(r.counts)

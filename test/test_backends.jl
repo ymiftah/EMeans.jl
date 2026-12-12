@@ -22,6 +22,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         for (centers, data, kwargs) in (
                 (C, X, (; kernels = true)),
                 (DEVICE.array(C), DEVICE.array(X), (; chunk_size = 999)),
+                (DEVICE.array(C), DEVICE.array(X), (; chunk_size = 999, centroid_block = 7)),
                 (C, DEVICE.array(X), (;)),
             )
             l, d = assign(centers, data; kwargs...)
@@ -239,5 +240,25 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         sim, hsim = assign(device, DEVICE.array(B)), assign(host, B)
         @test Array(sim[1]) == hsim[1]
         @test Array(sim[2]) ≈ hsim[2] rtol = 1.0e-4
+    end
+
+    @testset "IndexIVFFlat on the device" begin
+        irng = MersenneTwister(70)
+        d, k, m, nlist = 12, 128, 300, 8
+        Ci = randn(irng, Float32, d, k)
+        Xi = randn(irng, Float32, d, m)
+        exact_l, exact_d = assign(Ci, Xi)
+        idx = IndexIVFFlat(DEVICE.array(Ci), nlist; nprobe = nlist, rng = MersenneTwister(1))
+        dl, dd = assign(idx, DEVICE.array(Xi))
+        @test dl isa DeviceArray{Int} && dd isa DeviceArray{Float32}
+        @test Array(dl) == exact_l
+        @test Array(dd) ≈ exact_d rtol = 1.0f-4
+        l1, d1, l2, d2 = EMeans.search_2nn(idx, DEVICE.array(Xi))
+        hidx = IndexIVFFlat(Array(idx.coarse_centers); nprobe = nlist)
+        EMeans.add!(hidx, Ci)
+        hl1, hd1, hl2, hd2 = EMeans.search_2nn(hidx, Xi)
+        @test Array(l1) == hl1 && Array(l2) == hl2
+        @test Array(d1) ≈ hd1 rtol = 1.0f-4
+        @test Array(d2) ≈ hd2 rtol = 1.0f-4
     end
 end
