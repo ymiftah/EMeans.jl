@@ -6,9 +6,8 @@ const REPO = "github.com/ymiftah/EMeans.jl"
 
 pages = [
     "Home" => "index.md",
-    "Guide" => "guide.md",
-    "Balanced e-means" => "balanced.md",
-    "Algorithm" => "algorithm.md",
+    "Usage & Examples" => "guide.md",
+    "Julia Specifics" => "julia.md",
     "Benchmarks" => "benchmarks.md",
     "API Reference" => "api.md",
 ]

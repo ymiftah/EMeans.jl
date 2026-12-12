@@ -5,17 +5,17 @@ layout: home
 hero:
   name: "EMeans.jl"
   text: "Outperforming k-means in one-tenth the epochs"
-  tagline: Mini-batch k-means based on exponential moving averages, with automatic scaling laws and balanced clustering.
+  tagline: Julia port of e-means with CPU/GPU support and Clustering.jl integration.
   image:
     src: /logo.svg
     alt: EMeans.jl
   actions:
     - theme: brand
-      text: Guide
+      text: Usage & Examples
       link: /guide
     - theme: alt
-      text: Balanced e-means
-      link: /balanced
+      text: Julia Specifics
+      link: /julia
     - theme: alt
       text: API Reference
       link: /api
@@ -24,26 +24,26 @@ hero:
       link: https://github.com/ymiftah/EMeans.jl
 
 features:
-  - title: ~10x fewer epochs
-    details: Reaches or beats Lloyd's k-means loss in about one-tenth the epochs, with batch size and step size chosen automatically.
+  - title: Usage & Examples
+    details: Standard, spherical, balanced, IVF-Flat, and streaming examples in Julia.
     link: /guide
-  - title: Balanced clustering
-    details: emeans_balanced produces clusters of nearly equal size via dual gradient descent.
-    link: /balanced
-  - title: CPU and GPU arrays
-    details: Runs on standard Julia arrays and GPU arrays (CUDA.jl, AMDGPU.jl, Metal.jl, oneAPI.jl) through KernelAbstractions.jl.
-    link: /guide#On-GPU
-  - title: Clustering.jl compatible
-    details: Uses d x n column-major data and returns a ClusteringResult supporting assignments, counts, and nclusters.
+  - title: Julia Specifics
+    details: Column-major layout, Clustering.jl interop, GPU arrays via KernelAbstractions.jl, and precision notes.
+    link: /julia
+  - title: Benchmarks
+    details: CPU and CUDA timings against Clustering.jl and faiss.
+    link: /benchmarks
+  - title: API Reference
+    details: Complete docstrings for all exported functions, types, and caller-driven training state.
     link: /api
 ---
 ```
 
-## What e-means is
+## About
 
-EMeans.jl implements **e-means** ([Bessa et al., 2026](https://arxiv.org/abs/2611.09501)), a mini-batch replacement for Lloyd's k-means based on exponential moving averages. Batch size and learning rate are chosen automatically from scaling laws, so `nepochs` is normally the only setting you need to choose.
+EMeans.jl is a Julia port of [e-means](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means) ([Bessa et al., 2026](https://arxiv.org/abs/2611.09501)).
 
-Try the interactive browser demos: [e-means playground](https://e-means.github.io/playground.html) · [balanced e-means playground](https://e-means.github.io/balanced-playground.html).
+For the algorithm, scaling laws, and methodological details, refer to the official Python reference implementation in [faiss (`contrib/e_means`)](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means), the [paper](https://arxiv.org/abs/2611.09501), and the interactive playgrounds ([e-means](https://e-means.github.io/playground.html) · [balanced e-means](https://e-means.github.io/balanced-playground.html)).
 
 ## Installation
 
@@ -56,43 +56,17 @@ Pkg.add(url="https://github.com/ymiftah/EMeans.jl")
 
 ## Quick start
 
-Points are the **columns** of a `d×n` matrix (matching [Clustering.jl](https://github.com/JuliaStats/Clustering.jl)):
-
 ```@example quickstart
 using EMeans
 
-X = rand(Float32, 64, 50_000)         # 50,000 points of dimension 64
+X = rand(Float32, 64, 50_000)         # d × n (one point per column)
 r = emeans(X, 200)                    # 200 clusters, 5 passes by default
 
-r.centers                             # 64×200 centroids
-assignments(r)                        # 1-based cluster label per point (from the last pass)
-counts(r)                             # points per cluster
-
-Xnew = rand(Float32, 64, 1_000)
-labels, distances = assign(r, Xnew)   # nearest final centroid and squared distance
+labels, distances = assign(r, X)      # nearest final centroid
 size(r.centers), extrema(labels)
 ```
 
-On a GPU, pass a GPU array — the centroids stay on the device:
-
-```julia
-using CUDA, EMeans
-
-Xg = CUDA.rand(Float32, 64, 200_000)
-r = emeans(Xg, 1024)
-r.centers                             # CuArray
-```
-
-For clusters of nearly equal size, use [`emeans_balanced`](@ref):
-
-```julia
-r = emeans_balanced(X, 200)           # 25 passes by default
-extrema(counts(r))
-```
-
 ## Citing
-
-If you use e-means, please cite the paper:
 
 ```bibtex
 @misc{bessa2026emeans,
