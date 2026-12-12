@@ -135,6 +135,7 @@ function EmeansState(
         alpha0::Union{Nothing, Real} = nothing,
         revival::Union{Symbol, Real} = :cost,
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         eltype::Type{<:AbstractFloat} = Float32,
         rng::AbstractRNG = Random.default_rng(),
         backend = KA.CPU(),
@@ -154,7 +155,7 @@ function EmeansState(
     batch_sums = zeros_like(A, d, k)
     batch_counts = zeros_like(A, k)
     workspace = make_workspace(
-        T, backend, kernels, d, k, chunk_size; max_points = recipe.batch_size
+        T, backend, kernels, d, k, chunk_size; centroid_block, max_points = recipe.batch_size
     )
     cluster_axes = track ? to_backend(backend, random_unit_columns(rng, T, d, k)) : nothing
     removal = cost ? zeros_like(T, k) : nothing

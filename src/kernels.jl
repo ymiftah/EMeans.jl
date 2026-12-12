@@ -39,18 +39,22 @@ function KernelWorkspace{T}(
         d::Integer,
         k::Integer,
         chunk_size::Union{Nothing, Integer} = nothing;
+        centroid_block::Integer = CENTROID_BLOCK,
         max_points::Integer = typemax(Int),
         minimal::Bool = false,
     ) where {T}
+    centroid_block >= 1 ||
+        throw(ArgumentError("centroid_block must be positive, got $centroid_block"))
+    block = min(Int(k), Int(centroid_block))
     chunk = if chunk_size === nothing
-        min(clamp(DEVICE_GRAM_BUDGET ÷ Int(k), 1, 65536), max(Int(max_points), 1))
+        min(clamp(DEVICE_GRAM_BUDGET ÷ block, 1, 65536), max(Int(max_points), 1))
     else
         chunk_size >= 1 ||
             throw(ArgumentError("chunk_size must be positive, got $chunk_size"))
         Int(chunk_size)
     end
     rows = minimal ? KA.zeros(backend, T, 0, 0) : KA.zeros(backend, T, d, chunk)
-    gram = KA.zeros(backend, T, chunk, k)
+    gram = KA.zeros(backend, T, chunk, block)
     distances = KA.zeros(backend, T, chunk)
     labels = KA.zeros(backend, Int, chunk + 1)
     index = KA.zeros(backend, Int32, minimal ? 0 : chunk)
@@ -162,108 +166,218 @@ end
         @Const(gram),
         @Const(cnorm),
         @Const(rows),
+        offset::Int32,
         ::Val{SECOND},
         ::Val{RAW},
-    ) where {SECOND, RAW}
+        ::Val{INIT},
+        ::Val{FINAL},
+    ) where {SECOND, RAW, INIT, FINAL}
     i = @index(Global, Linear)
     @inbounds begin
         T = eltype(distances)
-        k = Int32(size(gram, 2))
-        score, label = T(Inf), Int32(0)
-        score2, label2 = T(Inf), Int32(0)
+        width = Int32(size(gram, 2))
+        if INIT
+            score, label = T(Inf), Int32(0)
+            score2, label2 = T(Inf), Int32(0)
+        else
+            score, label = distances[i], Int32(labels[i])
+            score2, label2 = if SECOND
+                second_distances[i], Int32(second_labels[i])
+            else
+                T(Inf), Int32(0)
+            end
+        end
         j = Int32(1)
-        k4 = k - Int32(3)
+        k4 = width - Int32(3)
         while j <= k4
-            s0 = cnorm[j] + gram[i, j]
-            s1 = cnorm[j + Int32(1)] + gram[i, j + Int32(1)]
-            s2 = cnorm[j + Int32(2)] + gram[i, j + Int32(2)]
-            s3 = cnorm[j + Int32(3)] + gram[i, j + Int32(3)]
+            g0 = offset + j
+            g1 = g0 + Int32(1)
+            g2 = g0 + Int32(2)
+            g3 = g0 + Int32(3)
+            s0 = cnorm[g0] + gram[i, j]
+            s1 = cnorm[g1] + gram[i, j + Int32(1)]
+            s2 = cnorm[g2] + gram[i, j + Int32(2)]
+            s3 = cnorm[g3] + gram[i, j + Int32(3)]
             if SECOND
                 if s0 < score2
                     if s0 < score
                         score2, label2 = score, label
-                        score, label = s0, j
+                        score, label = s0, g0
                     else
-                        score2, label2 = s0, j
+                        score2, label2 = s0, g0
                     end
                 end
                 if s1 < score2
                     if s1 < score
                         score2, label2 = score, label
-                        score, label = s1, j + Int32(1)
+                        score, label = s1, g1
                     else
-                        score2, label2 = s1, j + Int32(1)
+                        score2, label2 = s1, g1
                     end
                 end
                 if s2 < score2
                     if s2 < score
                         score2, label2 = score, label
-                        score, label = s2, j + Int32(2)
+                        score, label = s2, g2
                     else
-                        score2, label2 = s2, j + Int32(2)
+                        score2, label2 = s2, g2
                     end
                 end
                 if s3 < score2
                     if s3 < score
                         score2, label2 = score, label
-                        score, label = s3, j + Int32(3)
+                        score, label = s3, g3
                     else
-                        score2, label2 = s3, j + Int32(3)
+                        score2, label2 = s3, g3
                     end
                 end
             else
                 if s0 < score
-                    score, label = s0, j
+                    score, label = s0, g0
                 end
                 if s1 < score
-                    score, label = s1, j + Int32(1)
+                    score, label = s1, g1
                 end
                 if s2 < score
-                    score, label = s2, j + Int32(2)
+                    score, label = s2, g2
                 end
                 if s3 < score
-                    score, label = s3, j + Int32(3)
+                    score, label = s3, g3
                 end
             end
             j += Int32(4)
         end
-        while j <= k
-            s = cnorm[j] + gram[i, j]
+        while j <= width
+            g = offset + j
+            s = cnorm[g] + gram[i, j]
             if SECOND
                 if s < score2
                     if s < score
                         score2, label2 = score, label
-                        score, label = s, j
+                        score, label = s, g
                     else
-                        score2, label2 = s, j
+                        score2, label2 = s, g
                     end
                 end
             else
                 if s < score
-                    score, label = s, j
+                    score, label = s, g
                 end
             end
             j += Int32(1)
         end
-        xnorm = zero(T)
-        if !RAW
-            for l in axes(rows, 1)
-                xnorm += abs2(rows[l, i])
+        if FINAL
+            xnorm = zero(T)
+            if !RAW
+                for l in axes(rows, 1)
+                    xnorm += abs2(rows[l, i])
+                end
+            end
+            dist = score + xnorm
+            if label != Int32(0) && isfinite(dist)
+                distances[i] = RAW ? dist : max(dist, zero(T))
+                labels[i] = Int(label)
+            else
+                distances[i] = T(Inf)
+                labels[i] = 0             # reported by the caller
+            end
+            if SECOND
+                second_distances[i] = RAW ? score2 : max(score2 + xnorm, zero(T))
+                second_labels[i] = Int(label2)
+            end
+        else
+            distances[i] = score
+            labels[i] = Int(label)
+            if SECOND
+                second_distances[i] = score2
+                second_labels[i] = Int(label2)
             end
         end
-        dist = score + xnorm
-        if label != Int32(0) && isfinite(dist)
-            distances[i] = RAW ? dist : max(dist, zero(T))
-            labels[i] = Int(label)
+    end
+end
+
+function launch_select!(
+        ws::KernelWorkspace,
+        gram,
+        cnorm,
+        rows,
+        offset::Int32,
+        m::Integer,
+        second::Bool,
+        raw::Bool,
+        ::Val{INIT},
+        ::Val{FINAL},
+    ) where {INIT, FINAL}
+    if second
+        if raw
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                gram,
+                cnorm,
+                rows,
+                offset,
+                Val(true),
+                Val(true),
+                Val(INIT),
+                Val(FINAL);
+                ndrange = m,
+            )
         else
-            distances[i] = T(Inf)
-            labels[i] = 0             # reported by the caller
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                gram,
+                cnorm,
+                rows,
+                offset,
+                Val(true),
+                Val(false),
+                Val(INIT),
+                Val(FINAL);
+                ndrange = m,
+            )
         end
-        if SECOND
-            second_distances[i] = RAW ? score2 : max(score2 + xnorm, zero(T))
-            second_labels[i] = Int(label2)
+    else
+        if raw
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                gram,
+                cnorm,
+                rows,
+                offset,
+                Val(false),
+                Val(true),
+                Val(INIT),
+                Val(FINAL);
+                ndrange = m,
+            )
+        else
+            select_kernel!(ws.backend, 128)(
+                ws.labels,
+                ws.distances,
+                ws.second_labels,
+                ws.second_distances,
+                gram,
+                cnorm,
+                rows,
+                offset,
+                Val(false),
+                Val(false),
+                Val(INIT),
+                Val(FINAL);
+                ndrange = m,
+            )
         end
     end
+    return nothing
 end
 
 # The objective of a block rides along with its labels: the sum of the
@@ -305,66 +419,37 @@ function assign_block!(
     need_objective &&
         isempty(ws.host_labels) &&
         throw(ArgumentError("assign_block! with need_objective=true requires a full workspace"))
-    # Contiguous m × k view of ws.gram so cuBLAS, MPS, and other BLAS backends
-    # always see a dense destination even when m < chunk.
+    # Contiguous m × width view of ws.gram so cuBLAS, MPS, and other BLAS backends
+    # always see a dense destination even when m < chunk or k > block.
     k = size(centers, 2)
-    gram = reshape(view(vec(ws.gram), 1:(m * k)), m, k)
-    mul!(gram, rows', centers, T(-2), T(0))
-    if second
-        if raw
-            select_kernel!(ws.backend, 128)(
-                ws.labels,
-                ws.distances,
-                ws.second_labels,
-                ws.second_distances,
-                gram,
-                cnorm,
-                rows,
-                Val(true),
-                Val(true);
-                ndrange = m,
-            )
-        else
-            select_kernel!(ws.backend, 128)(
-                ws.labels,
-                ws.distances,
-                ws.second_labels,
-                ws.second_distances,
-                gram,
-                cnorm,
-                rows,
-                Val(true),
-                Val(false);
-                ndrange = m,
-            )
-        end
+    block = size(ws.gram, 2)
+    if k <= block
+        gram = reshape(view(vec(ws.gram), 1:(m * k)), m, k)
+        mul!(gram, rows', centers, T(-2), T(0))
+        launch_select!(
+            ws, gram, cnorm, rows, Int32(0), m, second, raw, Val(true), Val(true)
+        )
     else
-        if raw
-            select_kernel!(ws.backend, 128)(
-                ws.labels,
-                ws.distances,
-                ws.second_labels,
-                ws.second_distances,
-                gram,
-                cnorm,
-                rows,
-                Val(false),
-                Val(true);
-                ndrange = m,
-            )
-        else
-            select_kernel!(ws.backend, 128)(
-                ws.labels,
-                ws.distances,
-                ws.second_labels,
-                ws.second_distances,
-                gram,
-                cnorm,
-                rows,
-                Val(false),
-                Val(false);
-                ndrange = m,
-            )
+        for first in 1:block:k
+            width = min(block, k - first + 1)
+            gram = reshape(view(vec(ws.gram), 1:(m * width)), m, width)
+            mul!(gram, rows', view(centers, :, first:(first + width - 1)), T(-2), T(0))
+            offset = Int32(first - 1)
+            is_first = first == 1
+            is_last = first + width - 1 == k
+            if is_first
+                launch_select!(
+                    ws, gram, cnorm, rows, offset, m, second, raw, Val(true), Val(false)
+                )
+            elseif is_last
+                launch_select!(
+                    ws, gram, cnorm, rows, offset, m, second, raw, Val(false), Val(true)
+                )
+            else
+                launch_select!(
+                    ws, gram, cnorm, rows, offset, m, second, raw, Val(false), Val(false)
+                )
+            end
         end
     end
     if need_objective

@@ -128,6 +128,7 @@ function BalancedEmeansState(
         k::Integer,
         n::Integer;
         chunk_size::Union{Nothing, Integer} = nothing,
+        centroid_block::Integer = CENTROID_BLOCK,
         eltype::Type{<:AbstractFloat} = Float32,
         rng::AbstractRNG = Random.default_rng(),
         backend = KA.CPU(),
@@ -143,7 +144,9 @@ function BalancedEmeansState(
     usage = fill!(KA.zeros(backend, T, k), T(INIT_USAGE))
     batch_sums = KA.zeros(backend, A, d, k)
     batch_counts = KA.zeros(backend, A, k)
-    workspace = make_workspace(T, backend, kernels, d, k, chunk_size; max_points = batch)
+    workspace = make_workspace(
+        T, backend, kernels, d, k, chunk_size; centroid_block, max_points = batch
+    )
     return BalancedEmeansState{
         T,
         A,
