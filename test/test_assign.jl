@@ -1,5 +1,6 @@
 # Nearest-centroid assignment and the per-batch statistics, against brute force.
 using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
+using EMeans: load_points!, rows_energy, group_labels!
 
 @testset "assign" begin
     rng = MersenneTwister(1)
@@ -87,6 +88,78 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
             @test_throws ArgumentError assign(C, bad)
         end
     end
+
+    @testset "workspace checks and row energy" begin
+        cn = column_norms!(zeros(Float32, 23), C)
+        ws = AssignWorkspace{Float32}(7, 23, 100)
+        load_points!(ws, X, 1:500, 1, 100)
+        energy = [sum(abs2, Float64.(X[:, i])) for i in 1:100]
+        # Before any energy was computed, and after a scoring without it, the
+        # energy is computed afresh from the points.
+        @test rows_energy(ws, 0) === 0.0
+        @test rows_energy(ws, 100) ≈ sum(energy)
+        assign_block!(ws, 100, C, cn; energy = true)
+        @test ws.row_energy[1:100] == energy
+        @test rows_energy(ws, 100) == sum(energy)
+        @test rows_energy(ws, 0) === 0.0
+        @test rows_energy(ws, 60) ≈ sum(energy[1:60])        # other points: afresh
+        assign_block!(ws, 100, C, cn)                       # without energy: clears
+        @test ws.energy_points == 0
+        @test rows_energy(ws, 100) ≈ sum(energy)
+        # Shifted or external rows with energy=true must not poison ws.row_energy.
+        assign_block!(ws, 50, C, cn; energy = true, rows = view(ws.rows, :, 21:70))
+        @test ws.energy_points == 0
+        @test rows_energy(ws, 50) ≈ sum(energy[1:50])
+        assign_block!(ws, 100, C, cn; energy = true, rows = X[:, 101:200])
+        @test ws.energy_points == 0
+        @test rows_energy(ws, 100) ≈ sum(energy)
+        assign_block!(ws, 100, C, cn; energy = true, rows = ws.rows)
+        @test ws.energy_points == 100
+        @test rows_energy(ws, 100) == sum(energy)
+        load_points!(ws, X, 1:500, 101, 100)                   # new points
+        @test ws.energy_points == 0
+        @test rows_energy(ws, 100) ≈ sum(sum(abs2, Float64.(X[:, i])) for i in 101:200)
+        # The selection writes without bounds checks: the sizes are checked first.
+        @test_throws BoundsError assign_block!(ws, 101, C, cn)       # by the default rows
+        @test_throws ArgumentError assign_block!(ws, 101, C, cn; rows = X[:, 1:101])
+        @test_throws ArgumentError assign_block!(ws, -1, C, cn; rows = X[:, 1:0])
+        @test_throws ArgumentError assign_block!(ws, 10, zeros(Float32, 7, 0), Float32[])
+        @test_throws DimensionMismatch assign_block!(ws, 100, C, cn[1:22])
+        minimal = AssignWorkspace{Float32}(7, 23, 100; minimal = true)
+        rows = X[:, 1:100]
+        assign_block!(minimal, 100, C, cn; rows)
+        @test minimal.labels[1:100] == nearest[1:100]
+        @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, second = true)
+        @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, energy = true)
+    end
+
+    @testset "tile boundaries and edge counts" begin
+        for T in (Float32, Float64)
+            XT = T.(X)
+            CT = T.(C)
+            cnT = column_norms!(zeros(T, 23), CT)
+            for m in (0, 1, 63, 64, 65, 250), cb in (1, 5, 23)
+                ws = AssignWorkspace{T}(7, 23, max(m, 1); centroid_block = cb)
+                ws_ref = AssignWorkspace{T}(7, 23, max(m, 1))
+                m > 0 && load_points!(ws, XT, 1:500, 1, m)
+                m > 0 && load_points!(ws_ref, XT, 1:500, 1, m)
+                for second in (false, true), raw in (false, true), energy in (false, true)
+                    assign_block!(ws, m, CT, cnT; second, raw, energy)
+                    assign_block!(ws_ref, m, CT, cnT; second, raw, energy)
+                    @test ws.labels[1:m] == ws_ref.labels[1:m]
+                    @test ws.distances[1:m] == ws_ref.distances[1:m]
+                    if second
+                        @test ws.second_labels[1:m] == ws_ref.second_labels[1:m]
+                        @test ws.second_distances[1:m] == ws_ref.second_distances[1:m]
+                    end
+                    if energy
+                        @test ws.energy_points == m
+                        @test ws.row_energy[1:m] == ws_ref.row_energy[1:m]
+                    end
+                end
+            end
+        end
+    end
 end
 
 @testset "accumulate_block!" begin
@@ -122,4 +195,41 @@ end
     wide_sums, wide_counts = zeros(Float64, d, k), zeros(Float64, k)
     accumulate_block!(wide_sums, wide_counts, nothing, rows, labels, centers, nothing)
     @test wide_sums ≈ expected_sums && wide_counts == counts
+
+    # The grouping and accumulation index buffers without bounds checks: sizes are checked.
+    @test_throws DimensionMismatch accumulate_block!(
+        zeros(Float64, d, k - 1), counts, nothing, rows, labels, centers, nothing
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        wide_sums, wide_counts, nothing, rows[:, 1:(m - 1)], labels, centers, nothing
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        sums, counts, zeros(Float32, d, k - 1), rows, labels, centers, unit
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        sums, counts, nothing, rows, labels, centers, nothing, removal, d1[1:(m - 1)], d2
+    )
+    @test_throws ArgumentError group_labels!(zeros(Int, m - 1), zeros(Int, k + 1), labels, k)
+    @test_throws ArgumentError group_labels!(zeros(Int, m), zeros(Int, k), labels, k)
+    @test_throws ArgumentError group_labels!(zeros(Int, m), zeros(Int, 0), labels, -1)
+
+    # Skewed, empty, and out-of-range labels on the parallel path.
+    patterns = (
+        ones(Int, m),
+        fill(k, m),
+        rand(rng, (2, 5, 7), m),
+        fill(0, m),
+        [isodd(i) ? 0 : (i % 5 == 0 ? k + 1 : (i % 3 == 0 ? 1 : k)) for i in 1:m],
+    )
+    for pat in patterns
+        s, c = zeros(Float64, d, k), zeros(Float64, k)
+        accumulate_block!(s, c, nothing, rows, pat, centers, nothing)
+        exp_c = [Float64(count(==(j), pat)) for j in 1:k]
+        exp_s = zeros(Float64, d, k)
+        for i in 1:m
+            1 <= pat[i] <= k && (exp_s[:, pat[i]] .+= rows[:, i])
+        end
+        @test c == exp_c
+        @test s ≈ exp_s
+    end
 end

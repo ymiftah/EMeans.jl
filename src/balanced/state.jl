@@ -121,6 +121,29 @@ mutable struct BalancedEmeansState{
     const cap_stats::CapStats
     const cap_ws::CapWorkspace{T}
     const workspace::W
+    # The repair rounds search here, so `workspace` keeps the batch loaded;
+    # `nothing` when the cap has no repair round.
+    const repair_workspace::Union{Nothing, W}
+end
+
+"""
+Largest chunk of the repair workspace: the repair rounds search only the
+points evicted by the cap, usually a small part of the batch.
+"""
+const REPAIR_CHUNK = 4096
+
+"Largest inner-product buffer of the repair workspace, in elements."
+const REPAIR_GRAM_BUDGET = GRAM_BUDGET ÷ 16
+
+"""
+Chunk of the repair workspace: at most `REPAIR_CHUNK` points, the batch, the
+`chunk_size` given, and what keeps its inner products within
+`REPAIR_GRAM_BUDGET` elements.
+"""
+function repair_chunk(batch, k, centroid_block, chunk_size)
+    limit = chunk_size === nothing ? Int(batch) : min(Int(batch), Int(chunk_size))
+    block = min(Int(k), Int(centroid_block))
+    return max(1, min(limit, REPAIR_CHUNK, REPAIR_GRAM_BUDGET ÷ block))
 end
 
 function BalancedEmeansState(
@@ -147,6 +170,14 @@ function BalancedEmeansState(
     workspace = make_workspace(
         T, backend, kernels, d, k, chunk_size; centroid_block, max_points = batch
     )
+    repair_workspace = if recipe.cap && recipe.cap_rounds > 0
+        make_workspace(
+            T, backend, kernels, d, k, repair_chunk(batch, k, centroid_block, chunk_size);
+            centroid_block,
+        )
+    else
+        nothing
+    end
     return BalancedEmeansState{
         T,
         A,
@@ -190,8 +221,11 @@ function BalancedEmeansState(
         0.0,
         BalancedEpochStats[],
         CapStats(0, 0, 0, 0, 0),
-        CapWorkspace{T}(k, batch, chunk_length(workspace)),
+        CapWorkspace{T}(
+            k, batch, repair_workspace === nothing ? 0 : chunk_length(repair_workspace)
+        ),
         workspace,
+        repair_workspace,
     )
 end
 
@@ -240,9 +274,14 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
     return st
 end
 
-"Sum of the squared norms of the first `len` points of the workspace."
+"""
+Sum of the squared norms of the first `len` points of `ws.rows`. On the host
+they come from the last `assign_block!(...; energy=true)` when it scored
+exactly these points, and are computed afresh otherwise.
+"""
 function rows_energy(ws::AssignWorkspace, len::Integer)
-    return sum(x -> abs2(Float64(x)), view(ws.rows, :, 1:len))
+    ws.energy_points == len && return sum(view(ws.row_energy, 1:len); init = 0.0)
+    return sum(x -> abs2(Float64(x)), view(ws.rows, :, 1:len); init = 0.0)
 end
 rows_energy(ws::KernelWorkspace, len::Integer) = Float64(sum(abs2, view(ws.rows, :, 1:len)))
 
@@ -337,6 +376,7 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
             second = capping,
             raw = true,
             need_objective = false,
+            energy = true,
         )
         energy += rows_energy(ws, len)
         copyto!(codes, first, ws.labels, 1, len)
@@ -347,7 +387,7 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
         end
     end
     loaded = batch <= chunk          # the workspace still holds the batch
-    capping && cap_batch!(st, X, index, cap) && (loaded = false)
+    capping && cap_batch!(st, X, index, cap)
     # Statistics from the capped labels; distances without the bias.
     objective = energy
     bias = st.bias
@@ -392,8 +432,7 @@ end
 """
 Apply the capacity cap to the labels of the batch in `st.codes`: the first
 pass, then up to `cap_rounds` repair rounds, which search the evicted points
-again among the clusters that are not full. Returns whether the workspace was
-reused, so that it no longer holds the batch.
+again among the clusters that are not full, in `st.repair_workspace`.
 """
 function cap_batch!(
         st::BalancedEmeansState{T}, X::AbstractMatrix, index, cap::Int
@@ -411,26 +450,24 @@ function cap_batch!(
     stats = st.cap_stats
     stats.steps += 1
     stats.moved += moved
-    reused = false
     for _ in 1:(recipe.cap_rounds)
         evicted = cap_round_evict!(st.full, codes, arrived, score, cap, k, cws)
         isempty(evicted) && break
         stats.rounds += 1
         stats.evicted += length(evicted)
         masked_search!(st, X, index, evicted)
-        reused = true
     end
     if recipe.cap_rounds > 0 && maximum(label_counts!(cws.counts, codes)) > cap
         stats.left_over += 1
     end
-    return reused
+    return nothing
 end
 
 "Give the points at `positions` of the batch their best cluster that is not full."
 function masked_search!(
         st::BalancedEmeansState{T}, X::AbstractMatrix, index, positions::Vector{Int}
     ) where {T}
-    ws = st.workspace
+    ws = something(st.repair_workspace)   # built whenever the cap has repair rounds
     cws = st.cap_ws
     masked = cws.masked_norms
     masked .= ifelse.(st.full, T(Inf), st.host_norms)
