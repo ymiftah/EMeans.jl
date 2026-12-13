@@ -104,7 +104,8 @@ using EMeans: load_points!, rows_energy, group_labels!
         load_points!(ws, X, 1:500, 101, 100)                   # new points
         @test rows_energy(ws, 100) ≈ sum(sum(abs2, Float64.(X[:, i])) for i in 101:200)
         # The selection writes without bounds checks: the sizes are checked first.
-        @test_throws ArgumentError assign_block!(ws, 101, C, cn)
+        @test_throws BoundsError assign_block!(ws, 101, C, cn)       # by the default rows
+        @test_throws ArgumentError assign_block!(ws, 101, C, cn; rows = X[:, 1:101])
         @test_throws DimensionMismatch assign_block!(ws, 100, C, cn[1:22])
         minimal = AssignWorkspace{Float32}(7, 23, 100; minimal = true)
         rows = X[:, 1:100]
