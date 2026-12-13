@@ -62,15 +62,23 @@ function accumulate_block!(
         end
         return nothing
     end
-    (order === nothing || length(order) < m) && (order = Vector{Int}(undef, m))
-    (offsets === nothing || length(offsets) != k + 1) && (offsets = Vector{Int}(undef, k + 1))
-    group_labels!(order, offsets, labels, k)
+    grouping = order === nothing || length(order) < m ? Vector{Int}(undef, m) : order
+    starts = offsets === nothing || length(offsets) != k + 1 ? Vector{Int}(undef, k + 1) : offsets
+    group_labels!(grouping, starts, labels, k)
+    accumulate_grouped!(args, grouping, starts, ntasks)
+    return nothing
+end
+
+# Behind a function barrier, so that the spawned tasks capture nothing that
+# the caller rebinds.
+function accumulate_grouped!(args, order::Vector{Int}, offsets::Vector{Int}, ntasks::Int)
+    k = length(offsets) - 1
     grouped = offsets[k + 1] - 1             # points with a label in 1:k
+    starts = view(offsets, 1:k)
     @sync for t in 1:ntasks
         # Clusters lo:hi hold the points ranked (t-1)/ntasks to t/ntasks.
-        lo = searchsortedfirst(view(offsets, 1:k), (grouped * (t - 1)) ÷ ntasks + 1)
-        hi = searchsortedfirst(view(offsets, 1:k), (grouped * t) ÷ ntasks + 1) - 1
-        t == ntasks && (hi = k)
+        lo = searchsortedfirst(starts, (grouped * (t - 1)) ÷ ntasks + 1)
+        hi = t == ntasks ? k : searchsortedfirst(starts, (grouped * t) ÷ ntasks + 1) - 1
         lo <= hi && Threads.@spawn accumulate_clusters!(args..., order, offsets, lo, hi)
     end
     return nothing
