@@ -40,8 +40,33 @@ function accumulate_block!(
         order::Union{Nothing, Vector{Int}} = nothing,
         offsets::Union{Nothing, Vector{Int}} = nothing,
     )
+    d = size(rows, 1)
     k = length(counts)
     m = length(labels)
+    size(sums) == (d, k) && size(rows, 2) == m || throw(
+        DimensionMismatch("expected sums ($d, $k) and $m point columns, got $(size(sums)) and $(size(rows, 2))")
+    )
+    if axis_sums !== nothing
+        (
+            size(axis_sums) == (d, k) &&
+                size(centers) == (d, k) &&
+                cluster_axes !== nothing &&
+                size(cluster_axes) == (d, k)
+        ) || throw(
+            DimensionMismatch("expected axis_sums, centers, and cluster_axes of size ($d, $k)")
+        )
+    end
+    if removal !== nothing
+        (
+            length(removal) == k &&
+                distances !== nothing &&
+                second_distances !== nothing &&
+                length(distances) >= m &&
+                length(second_distances) >= m
+        ) || throw(
+            DimensionMismatch("expected removal of length $k and distance vectors of at least $m")
+        )
+    end
     (k == 0 || m == 0) && return nothing
     args = (
         sums,

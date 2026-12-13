@@ -96,26 +96,28 @@ using EMeans: load_points!, rows_energy, group_labels!
         energy = [sum(abs2, Float64.(X[:, i])) for i in 1:100]
         # Before any energy was computed, and after a scoring without it, the
         # energy is computed afresh from the points.
+        @test rows_energy(ws, 0) === 0.0
         @test rows_energy(ws, 100) ≈ sum(energy)
         assign_block!(ws, 100, C, cn; energy = true)
         @test ws.row_energy[1:100] == energy
         @test rows_energy(ws, 100) == sum(energy)
+        @test rows_energy(ws, 0) === 0.0
         @test rows_energy(ws, 60) ≈ sum(energy[1:60])        # other points: afresh
         assign_block!(ws, 100, C, cn)                       # without energy: clears
-        @test ws.energy_points[] == 0
+        @test ws.energy_points == 0
         @test rows_energy(ws, 100) ≈ sum(energy)
         # Shifted or external rows with energy=true must not poison ws.row_energy.
         assign_block!(ws, 50, C, cn; energy = true, rows = view(ws.rows, :, 21:70))
-        @test ws.energy_points[] == 0
+        @test ws.energy_points == 0
         @test rows_energy(ws, 50) ≈ sum(energy[1:50])
         assign_block!(ws, 100, C, cn; energy = true, rows = X[:, 101:200])
-        @test ws.energy_points[] == 0
+        @test ws.energy_points == 0
         @test rows_energy(ws, 100) ≈ sum(energy)
         assign_block!(ws, 100, C, cn; energy = true, rows = ws.rows)
-        @test ws.energy_points[] == 100
+        @test ws.energy_points == 100
         @test rows_energy(ws, 100) == sum(energy)
         load_points!(ws, X, 1:500, 101, 100)                   # new points
-        @test ws.energy_points[] == 0
+        @test ws.energy_points == 0
         @test rows_energy(ws, 100) ≈ sum(sum(abs2, Float64.(X[:, i])) for i in 101:200)
         # The selection writes without bounds checks: the sizes are checked first.
         @test_throws BoundsError assign_block!(ws, 101, C, cn)       # by the default rows
@@ -151,7 +153,7 @@ using EMeans: load_points!, rows_energy, group_labels!
                         @test ws.second_distances[1:m] == ws_ref.second_distances[1:m]
                     end
                     if energy
-                        @test ws.energy_points[] == m
+                        @test ws.energy_points == m
                         @test ws.row_energy[1:m] == ws_ref.row_energy[1:m]
                     end
                 end
@@ -194,7 +196,19 @@ end
     accumulate_block!(wide_sums, wide_counts, nothing, rows, labels, centers, nothing)
     @test wide_sums ≈ expected_sums && wide_counts == counts
 
-    # The grouping indexes its buffers without bounds checks: sizes are checked.
+    # The grouping and accumulation index buffers without bounds checks: sizes are checked.
+    @test_throws DimensionMismatch accumulate_block!(
+        zeros(Float64, d, k - 1), counts, nothing, rows, labels, centers, nothing
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        wide_sums, wide_counts, nothing, rows[:, 1:(m - 1)], labels, centers, nothing
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        sums, counts, zeros(Float32, d, k - 1), rows, labels, centers, unit
+    )
+    @test_throws DimensionMismatch accumulate_block!(
+        sums, counts, nothing, rows, labels, centers, nothing, removal, d1[1:(m - 1)], d2
+    )
     @test_throws ArgumentError group_labels!(zeros(Int, m - 1), zeros(Int, k + 1), labels, k)
     @test_throws ArgumentError group_labels!(zeros(Int, m), zeros(Int, k), labels, k)
     @test_throws ArgumentError group_labels!(zeros(Int, m), zeros(Int, 0), labels, -1)

@@ -16,18 +16,18 @@ const GRAM_BUDGET = 2^24
 abstract type AbstractWorkspace{T <: AbstractFloat} end
 
 "Workspace of the threaded host code, for blocks of at most `chunk` points."
-struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
-    rows::Matrix{T}        # d × chunk: the points of the block
-    gram::Matrix{T}        # chunk × centroid_block: inner products, point-major
-    distances::Vector{T}
-    labels::Vector{Int}
-    second_distances::Vector{T}   # runner-up, filled on request
-    second_labels::Vector{Int}
-    row_energy::Vector{Float64}   # ‖x‖² of each point, filled on request
-    energy_points::Base.RefValue{Int}   # points of `rows` that `row_energy` holds
+mutable struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
+    const rows::Matrix{T}        # d × chunk: the points of the block
+    const gram::Matrix{T}        # chunk × centroid_block: inner products, point-major
+    const distances::Vector{T}
+    const labels::Vector{Int}
+    const second_distances::Vector{T}   # runner-up, filled on request
+    const second_labels::Vector{Int}
+    const row_energy::Vector{Float64}   # ‖x‖² of each point, filled on request
+    energy_points::Int                  # points of `rows` that `row_energy` holds
     # Grouping of the points by label, for `accumulate_block!`.
-    order::Vector{Int}            # chunk
-    offsets::Vector{Int}          # k + 1
+    const order::Vector{Int}            # chunk
+    const offsets::Vector{Int}          # k + 1
 end
 
 function AssignWorkspace{T}(
@@ -56,7 +56,7 @@ function AssignWorkspace{T}(
         Vector{T}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : chunk),
         zeros(Float64, minimal ? 0 : chunk),
-        Ref(0),
+        0,
         Vector{Int}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : Int(k) + 1),
     )
@@ -82,7 +82,7 @@ function load_points!(
     )
     rows = ws.rows
     d = size(rows, 1)
-    ws.energy_points[] = 0
+    ws.energy_points = 0
     Threads.@threads for i in 1:len
         col = index[first + i - 1]
         @inbounds @simd for l in 1:d
@@ -194,7 +194,7 @@ function assign_block!(
     energy && length(ws.row_energy) < m && throw(
         ArgumentError("this workspace keeps no row energy; build it with minimal=false")
     )
-    ws.energy_points[] = 0
+    ws.energy_points = 0
     for first in 1:block:k
         width = min(block, k - first + 1)
         gram = view(ws.gram, 1:m, 1:width)
@@ -210,9 +210,9 @@ function assign_block!(
         rows === ws.rows || (
         rows isa SubArray &&
             parent(rows) === ws.rows &&
-            rows.indices == (axes(ws.rows, 1), 1:Int(m))
+            parentindices(rows) == (axes(ws.rows, 1), 1:Int(m))
     )
-    energy && is_ws_rows && (ws.energy_points[] = m)
+    energy && is_ws_rows && (ws.energy_points = m)
     return nothing
 end
 

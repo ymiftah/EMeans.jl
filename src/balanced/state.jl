@@ -280,8 +280,8 @@ they come from the last `assign_block!(...; energy=true)` when it scored
 exactly these points, and are computed afresh otherwise.
 """
 function rows_energy(ws::AssignWorkspace, len::Integer)
-    ws.energy_points[] == len && return sum(view(ws.row_energy, 1:len))
-    return sum(x -> abs2(Float64(x)), view(ws.rows, :, 1:len))
+    ws.energy_points == len && return sum(view(ws.row_energy, 1:len); init = 0.0)
+    return sum(x -> abs2(Float64(x)), view(ws.rows, :, 1:len); init = 0.0)
 end
 rows_energy(ws::KernelWorkspace, len::Integer) = Float64(sum(abs2, view(ws.rows, :, 1:len)))
 
