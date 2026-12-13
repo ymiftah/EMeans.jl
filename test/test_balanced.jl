@@ -469,6 +469,15 @@ end
         @test chunk(st) == EMeans.REPAIR_CHUNK
         @test chunk(BalancedEmeansState(6, k, n; batch_size = 512)) == 512
         @test chunk(BalancedEmeansState(6, k, n; batch_size = 512, chunk_size = 100)) == 100
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512, chunk_size = 8192)) == 512
+        for bs in (64, 512, 8192), cs in (1, 17, 512, 8192), cb in (1, 5, 4096)
+            s = BalancedEmeansState(
+                6, k, max(n, bs); batch_size = bs, chunk_size = cs, centroid_block = cb
+            )
+            @test chunk(s) <= EMeans.chunk_length(s.workspace)
+            @test chunk(s) <= s.recipe.batch_size
+            @test chunk(s) <= EMeans.REPAIR_CHUNK
+        end
         # Its inner products stay within budget for many centroids.
         wide = BalancedEmeansState(4, 5000, 20_000; batch_size = 1024)
         @test chunk(wide) < 1024
@@ -478,6 +487,41 @@ end
         @test BalancedEmeansState(6, k, n; cap_rounds = 0).repair_workspace === nothing
         r = emeans_balanced(X, k; nepochs = 4, cap_rounds = 0, rng = MersenneTwister(5))
         @test r.cap_stats.rounds == 0 && sum(counts(r)) == n
+    end
+
+    @testset "chunk sizes and hyperparameters" begin
+        # Different centroid_block values must give bit-identical results.
+        ref = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2)
+        for cb in (1, 5, k)
+            r = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2, centroid_block = cb)
+            @test r.centers == ref.centers
+            @test r.bias == ref.bias
+            @test assignments(r) == assignments(ref)
+            @test r.objective == ref.objective
+        end
+        # Different chunk_size values (smaller, equal, larger than batch_size).
+        for cs in (1, 17, 64, 512, 2048)
+            r = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2, chunk_size = cs)
+            @test mean(assignments(r) .== assignments(ref)) > 0.98
+            @test r.centers ≈ ref.centers rtol = 1.0e-3
+            @test r.bias ≈ ref.bias rtol = 1.0e-3 atol = 1.0e-3
+        end
+        # Hyperparameter combinations with small chunk_size and centroid_block.
+        for kw in (
+                (; cap_rounds = 0),
+                (; cap_rounds = 3, chunk_size = 64, centroid_block = 5),
+                (; cap_anneal = false, polish_epochs = 0, chunk_size = 100),
+                (; cap_phase = :polish, chunk_size = 100),
+            )
+            r = fit(; batch_size = 512, nepochs = 4, kw...)
+            @test sum(counts(r)) == n
+            @test all(isfinite, r.centers) && all(isfinite, r.bias)
+        end
+        # Kernel path with small chunk_size and centroid_block.
+        kr = fit(;
+            batch_size = 512, nepochs = 4, chunk_size = 64, centroid_block = 5, kernels = true
+        )
+        @test sum(counts(kr)) == n && all(isfinite, kr.centers)
     end
 
     @testset "backends" begin

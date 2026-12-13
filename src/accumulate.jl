@@ -42,12 +42,12 @@ function accumulate_block!(
     )
     k = length(counts)
     m = length(labels)
+    (k == 0 || m == 0) && return nothing
     args = (
         sums,
         counts,
         axis_sums,
         rows,
-        labels,
         centers,
         cluster_axes,
         removal,
@@ -55,7 +55,7 @@ function accumulate_block!(
         second_distances,
     )
     ntasks = m * size(rows, 1) > PARALLEL_THRESHOLD ? min(Threads.nthreads(), k) : 1
-    if ntasks == 1
+    if ntasks <= 1
         @inbounds for i in eachindex(labels)
             a = labels[i]
             (1 <= a <= k) && add_point!(args..., i, a)
@@ -90,8 +90,8 @@ Stable counting sort of the positions of `labels` in `1:k`: cluster `a` owns
 """
 function group_labels!(order::Vector{Int}, offsets::Vector{Int}, labels, k::Integer)
     # The loops below index both buffers without bounds checks.
-    length(order) >= length(labels) && length(offsets) == k + 1 || throw(
-        ArgumentError("group_labels! needs order ≥ $(length(labels)) and offsets = $(k + 1) long")
+    k >= 0 && length(order) >= length(labels) && length(offsets) == k + 1 || throw(
+        ArgumentError("group_labels! needs k ≥ 0, order ≥ $(length(labels)) and offsets = $(k + 1) long")
     )
     fill!(offsets, 0)
     @inbounds for a in labels
@@ -116,11 +116,11 @@ function group_labels!(order::Vector{Int}, offsets::Vector{Int}, labels, k::Inte
 end
 
 function accumulate_clusters!(
-        sums, counts, axis_sums, rows, labels, centers, cluster_axes, removal,
+        sums, counts, axis_sums, rows, centers, cluster_axes, removal,
         distances, second_distances, order, offsets, lo::Int, hi::Int,
     )
     args = (
-        sums, counts, axis_sums, rows, labels, centers, cluster_axes, removal,
+        sums, counts, axis_sums, rows, centers, cluster_axes, removal,
         distances, second_distances,
     )
     @inbounds for a in lo:hi, t in offsets[a]:(offsets[a + 1] - 1)
@@ -135,7 +135,6 @@ end
         counts::Vector{A},
         axis_sums,
         rows::AbstractMatrix{T},
-        labels,
         centers,
         cluster_axes,
         removal,

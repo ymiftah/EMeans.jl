@@ -141,7 +141,7 @@ Chunk of the repair workspace: at most `REPAIR_CHUNK` points, the batch, the
 `REPAIR_GRAM_BUDGET` elements.
 """
 function repair_chunk(batch, k, centroid_block, chunk_size)
-    limit = chunk_size === nothing ? batch : Int(chunk_size)
+    limit = chunk_size === nothing ? Int(batch) : min(Int(batch), Int(chunk_size))
     block = min(Int(k), Int(centroid_block))
     return max(1, min(limit, REPAIR_CHUNK, REPAIR_GRAM_BUDGET ÷ block))
 end

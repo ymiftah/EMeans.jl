@@ -179,9 +179,10 @@ function assign_block!(
         rows::AbstractMatrix{T} = view(ws.rows, :, 1:m),
     ) where {T}
     k = size(centers, 2)
+    k >= 1 || throw(ArgumentError("there are no centroids"))
     block = size(ws.gram, 2)
     # The selection writes the per-point buffers without bounds checks.
-    m <= size(ws.gram, 1) || throw(
+    0 <= m <= size(ws.gram, 1) || throw(
         ArgumentError("the workspace holds $(size(ws.gram, 1)) points, not $m")
     )
     size(rows, 2) == m && length(cnorm) == k || throw(
@@ -203,9 +204,15 @@ function assign_block!(
             first == 1, first + width - 1 == k,
         )
     end
-    # The energies stand for `ws.rows` only when the points came from there.
-    energy && rows isa SubArray && parent(rows) === ws.rows && (ws.energy_points[] = m)
     any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
+    # The energies stand for `ws.rows` only when the points came from its first `m` columns.
+    is_ws_rows =
+        rows === ws.rows || (
+        rows isa SubArray &&
+            parent(rows) === ws.rows &&
+            rows.indices == (axes(ws.rows, 1), 1:Int(m))
+    )
+    energy && is_ws_rows && (ws.energy_points[] = m)
     return nothing
 end
 
@@ -214,7 +221,9 @@ end
 function select_block!(
         ws::AssignWorkspace{T}, gram, cnorm, rows, m, offset, second, raw, energy, init, final
     ) where {T}
-    tile = clamp(cld(m, Threads.nthreads()), SELECT_TILE_MIN, SELECT_TILE)
+    raw_tile = clamp(cld(m, Threads.nthreads()), SELECT_TILE_MIN, SELECT_TILE)
+    # Round up to 16 elements (64 bytes for Float32) to avoid false sharing at tile ends.
+    tile = cld(raw_tile, 16) * 16
     Threads.@threads for lo in 1:tile:m
         hi = min(lo + tile - 1, m)
         if second
