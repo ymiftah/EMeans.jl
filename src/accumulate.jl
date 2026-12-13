@@ -6,7 +6,8 @@ const PARALLEL_THRESHOLD = 65536
 
 """
     accumulate_block!(sums, counts, axis_sums, rows, labels, centers, cluster_axes,
-                      removal=nothing, distances=nothing, second_distances=nothing)
+                      removal=nothing, distances=nothing, second_distances=nothing;
+                      order=nothing, offsets=nothing)
 
 Add the points `rows[:, i]`, labelled `labels[i]`, to the batch statistics:
 
@@ -17,8 +18,13 @@ Add the points `rows[:, i]`, labelled `labels[i]`, to the batch statistics:
   sending the point to its second-nearest centroid. A non-finite margin
   counts as zero.
 
-Each task owns a range of labels, so no two tasks write the same column and
-the result does not depend on the number of threads.
+Labels outside `1:k` are skipped. Above `$PARALLEL_THRESHOLD` scalar
+operations the points are first grouped by label (a stable counting sort into
+`order` and `offsets`, scratch buffers of at least `m` and exactly `k + 1`
+elements, allocated when not given), and each task sums a range of clusters,
+balanced by their number of points. Every cluster receives its points in
+increasing position, by one task, so the result does not depend on the number
+of threads.
 """
 function accumulate_block!(
         sums::Matrix,
@@ -30,11 +36,12 @@ function accumulate_block!(
         cluster_axes::Union{Nothing, Matrix},
         removal::Union{Nothing, Vector} = nothing,
         distances::Union{Nothing, AbstractVector} = nothing,
-        second_distances::Union{Nothing, AbstractVector} = nothing,
+        second_distances::Union{Nothing, AbstractVector} = nothing;
+        order::Union{Nothing, Vector{Int}} = nothing,
+        offsets::Union{Nothing, Vector{Int}} = nothing,
     )
     k = length(counts)
     m = length(labels)
-    ntasks = m * size(rows, 1) > PARALLEL_THRESHOLD ? min(Threads.nthreads(), k) : 1
     args = (
         sums,
         counts,
@@ -47,19 +54,71 @@ function accumulate_block!(
         distances,
         second_distances,
     )
+    ntasks = m * size(rows, 1) > PARALLEL_THRESHOLD ? min(Threads.nthreads(), k) : 1
     if ntasks == 1
-        accumulate_range!(args..., 1, k)
-    else
-        @sync for t in 1:ntasks
-            lo = (k * (t - 1)) ÷ ntasks + 1
-            hi = (k * t) ÷ ntasks
-            Threads.@spawn accumulate_range!(args..., lo, hi)
+        @inbounds for i in eachindex(labels)
+            a = labels[i]
+            (1 <= a <= k) && add_point!(args..., i, a)
         end
+        return nothing
+    end
+    (order === nothing || length(order) < m) && (order = Vector{Int}(undef, m))
+    (offsets === nothing || length(offsets) != k + 1) && (offsets = Vector{Int}(undef, k + 1))
+    group_labels!(order, offsets, labels, k)
+    grouped = offsets[k + 1] - 1             # points with a label in 1:k
+    @sync for t in 1:ntasks
+        # Clusters lo:hi hold the points ranked (t-1)/ntasks to t/ntasks.
+        lo = searchsortedfirst(view(offsets, 1:k), (grouped * (t - 1)) ÷ ntasks + 1)
+        hi = searchsortedfirst(view(offsets, 1:k), (grouped * t) ÷ ntasks + 1) - 1
+        t == ntasks && (hi = k)
+        lo <= hi && Threads.@spawn accumulate_clusters!(args..., order, offsets, lo, hi)
     end
     return nothing
 end
 
-function accumulate_range!(
+"""
+Stable counting sort of the positions of `labels` in `1:k`: cluster `a` owns
+`order[offsets[a]:offsets[a + 1] - 1]`, in increasing position.
+"""
+function group_labels!(order::Vector{Int}, offsets::Vector{Int}, labels, k::Integer)
+    fill!(offsets, 0)
+    @inbounds for a in labels
+        (1 <= a <= k) && (offsets[a + 1] += 1)
+    end
+    offsets[1] = 1
+    @inbounds for a in 1:k
+        offsets[a + 1] += offsets[a]
+    end
+    # The cursors run in `offsets[a + 1]`, which ends one past cluster `a` ...
+    @inbounds for a in k:-1:1
+        offsets[a + 1] = offsets[a]
+    end
+    @inbounds for i in eachindex(labels)
+        a = labels[i]
+        (1 <= a <= k) || continue
+        order[offsets[a + 1]] = i
+        offsets[a + 1] += 1
+    end
+    # ... and is the start of cluster `a + 1` once its points are placed.
+    return nothing
+end
+
+function accumulate_clusters!(
+        sums, counts, axis_sums, rows, labels, centers, cluster_axes, removal,
+        distances, second_distances, order, offsets, lo::Int, hi::Int,
+    )
+    args = (
+        sums, counts, axis_sums, rows, labels, centers, cluster_axes, removal,
+        distances, second_distances,
+    )
+    @inbounds for a in lo:hi, t in offsets[a]:(offsets[a + 1] - 1)
+        add_point!(args..., order[t], a)
+    end
+    return nothing
+end
+
+"Add the point `rows[:, i]` to the statistics of cluster `a`."
+@inline function add_point!(
         sums::Matrix{A},
         counts::Vector{A},
         axis_sums,
@@ -70,13 +129,11 @@ function accumulate_range!(
         removal,
         distances,
         second_distances,
-        lo::Int,
-        hi::Int,
+        i::Int,
+        a::Int,
     ) where {A, T}
     d = size(rows, 1)
-    @inbounds for i in eachindex(labels)
-        a = labels[i]
-        (lo <= a <= hi) || continue
+    @inbounds begin
         @simd for l in 1:d
             sums[l, a] += rows[l, i]
         end
@@ -85,7 +142,7 @@ function accumulate_range!(
             margin = second_distances[i] - distances[i]
             isfinite(margin) && (removal[a] += margin)
         end
-        axis_sums === nothing && continue
+        axis_sums === nothing && return nothing
         p = zero(T)
         @simd for l in 1:d
             p += (rows[l, i] - centers[l, a]) * cluster_axes[l, a]
@@ -122,6 +179,8 @@ function accumulate_loaded!(
         cluster_axes,
         removal,
         removal === nothing ? nothing : ws.distances,
-        removal === nothing ? nothing : ws.second_distances,
+        removal === nothing ? nothing : ws.second_distances;
+        order = ws.order,
+        offsets = ws.offsets,
     )
 end

@@ -23,6 +23,10 @@ struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
     labels::Vector{Int}
     second_distances::Vector{T}   # runner-up, filled on request
     second_labels::Vector{Int}
+    row_energy::Vector{Float64}   # ‖x‖² of each point, filled on request
+    # Grouping of the points by label, for `accumulate_block!`.
+    order::Vector{Int}            # chunk
+    offsets::Vector{Int}          # k + 1
 end
 
 function AssignWorkspace{T}(
@@ -50,6 +54,9 @@ function AssignWorkspace{T}(
         Vector{Int}(undef, chunk),
         Vector{T}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : chunk),
+        Vector{Float64}(undef, minimal ? 0 : chunk),
+        Vector{Int}(undef, minimal ? 0 : chunk),
+        Vector{Int}(undef, minimal ? 0 : Int(k) + 1),
     )
 end
 
@@ -139,6 +146,9 @@ With `raw=true` the scores `cnorm[j] − 2⟨x, c_j⟩` are returned as they are
 without adding `‖x‖²`. Spherical mode uses this with `cnorm` set to zero: the
 score is then `−2⟨x, c_j⟩`, smallest for the most similar centroid.
 
+With `energy=true`, `ws.row_energy[1:m]` also receives `‖x‖²` of each point,
+summed in `Float64`.
+
 The centroids are scored in blocks of `size(ws.gram, 2)`: one BLAS call per
 block into the point-major `ws.gram`, then a threaded selection over tiles of
 at most `$SELECT_TILE` points. Each point's result depends only on its own
@@ -152,6 +162,7 @@ function assign_block!(
         second::Bool = false,
         raw::Bool = false,
         need_objective::Bool = true,
+        energy::Bool = false,
         rows::AbstractMatrix{T} = view(ws.rows, :, 1:m),
     ) where {T}
     k = size(centers, 2)
@@ -161,7 +172,8 @@ function assign_block!(
         gram = view(ws.gram, 1:m, 1:width)
         mul!(gram, rows', view(centers, :, first:(first + width - 1)), T(-2), T(0))
         select_block!(
-            ws, gram, cnorm, rows, m, first - 1, second, raw, first == 1, first + width - 1 == k
+            ws, gram, cnorm, rows, m, first - 1, second, raw, energy,
+            first == 1, first + width - 1 == k,
         )
     end
     any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
@@ -171,7 +183,7 @@ end
 # Behind a function barrier, so that the threaded closure captures nothing
 # that the loop above rebinds.
 function select_block!(
-        ws::AssignWorkspace{T}, gram, cnorm, rows, m, offset, second, raw, init, final
+        ws::AssignWorkspace{T}, gram, cnorm, rows, m, offset, second, raw, energy, init, final
     ) where {T}
     tile = clamp(cld(m, Threads.nthreads()), SELECT_TILE_MIN, SELECT_TILE)
     Threads.@threads for lo in 1:tile:m
@@ -184,7 +196,7 @@ function select_block!(
         else
             select_tile!(ws.distances, ws.labels, gram, cnorm, offset, lo, hi, init)
         end
-        final && finish_tile!(ws, rows, lo, hi, second, raw)
+        final && finish_tile!(ws, rows, lo, hi, second, raw, energy)
     end
     return nothing
 end
@@ -252,12 +264,19 @@ end
 """
 Turn the scores of the points `lo:hi` into results: add `‖x‖²` unless `raw`,
 clamp at zero, and give label 0 (reported by the caller) to a point whose
-best score is not finite.
+best score is not finite. With `energy`, also store `‖x‖²` in `Float64`.
 """
-function finish_tile!(ws::AssignWorkspace{T}, rows, lo, hi, second, raw) where {T}
+function finish_tile!(ws::AssignWorkspace{T}, rows, lo, hi, second, raw, energy) where {T}
     best, labels = ws.distances, ws.labels
     next, next_labels = ws.second_distances, ws.second_labels
     @inbounds for i in lo:hi
+        if energy
+            e = 0.0
+            @simd for l in axes(rows, 1)
+                e += abs2(Float64(rows[l, i]))
+            end
+            ws.row_energy[i] = e
+        end
         if labels[i] == 0
             best[i] = T(Inf)
             if second
