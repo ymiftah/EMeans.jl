@@ -1,7 +1,10 @@
 # Nearest-centroid assignment on the CPU.
 #
 # Distances come from the expansion ‖x − c‖² = ‖x‖² − 2⟨x, c⟩ + ‖c‖², with the
-# inner products computed by BLAS in blocks of points and centroids.
+# inner products computed by BLAS in blocks of points and centroids. The
+# inner products are stored point-major (points × centroids), so that the
+# selection runs, for each centroid, over consecutive points: a branch-free
+# loop that vectorises, where a scan over the centroids of one point does not.
 
 "Largest number of centroids scored in one BLAS call."
 const CENTROID_BLOCK = 4096
@@ -15,7 +18,7 @@ abstract type AbstractWorkspace{T <: AbstractFloat} end
 "Workspace of the threaded host code, for blocks of at most `chunk` points."
 struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
     rows::Matrix{T}        # d × chunk: the points of the block
-    gram::Matrix{T}        # centroid_block × chunk: inner products
+    gram::Matrix{T}        # chunk × centroid_block: inner products, point-major
     distances::Vector{T}
     labels::Vector{Int}
     second_distances::Vector{T}   # runner-up, filled on request
@@ -42,7 +45,7 @@ function AssignWorkspace{T}(
     end
     return AssignWorkspace{T}(
         Matrix{T}(undef, minimal ? 0 : d, minimal ? 0 : chunk),
-        Matrix{T}(undef, block, chunk),
+        Matrix{T}(undef, chunk, block),
         Vector{T}(undef, chunk),
         Vector{Int}(undef, chunk),
         Vector{T}(undef, minimal ? 0 : chunk),
@@ -50,7 +53,6 @@ function AssignWorkspace{T}(
     )
 end
 
-chunk_length(ws::AssignWorkspace) = size(ws.gram, 2)
 chunk_length(ws::AbstractWorkspace) = size(ws.gram, 1)
 
 "Squared norm of each column (host matrix specialization; generic GPU version in kernels.jl)."
@@ -114,6 +116,12 @@ function set_labels_host!(ws::AssignWorkspace, labels::Vector{Int}, first::Integ
     return nothing
 end
 
+"Most points per task in the selection: their running best stays in the L1 cache."
+const SELECT_TILE = 1024
+
+"Fewest points per task in the selection, so that each task has work to vectorise."
+const SELECT_TILE_MIN = 64
+
 """
     assign_block!(ws, m, centers, cnorm; second=false)
 
@@ -130,6 +138,11 @@ higher label.
 With `raw=true` the scores `cnorm[j] − 2⟨x, c_j⟩` are returned as they are,
 without adding `‖x‖²`. Spherical mode uses this with `cnorm` set to zero: the
 score is then `−2⟨x, c_j⟩`, smallest for the most similar centroid.
+
+The centroids are scored in blocks of `size(ws.gram, 2)`: one BLAS call per
+block into the point-major `ws.gram`, then a threaded selection over tiles of
+at most `$SELECT_TILE` points. Each point's result depends only on its own
+scores, so it does not depend on the number of threads or the tiling.
 """
 function assign_block!(
         ws::AssignWorkspace{T},
@@ -142,138 +155,117 @@ function assign_block!(
         rows::AbstractMatrix{T} = view(ws.rows, :, 1:m),
     ) where {T}
     k = size(centers, 2)
-    block = size(ws.gram, 1)
-    best, labels = ws.distances, ws.labels
-    next, next_labels = ws.second_distances, ws.second_labels
-    if k <= block
-        # Single-block fast path: fuse selection, xnorm, and finiteness check
-        # into one threaded pass without pre-filling best/labels.
-        gram_all = view(ws.gram, 1:k, 1:m)
-        mul!(gram_all, centers', rows, T(-2), T(0))
-        d = size(rows, 1)
-        if second
-            Threads.@threads for i in 1:m
-                @inbounds begin
-                    score, label = T(Inf), 0
-                    score2, label2 = T(Inf), 0
-                    for j in 1:k
-                        s = cnorm[j] + gram_all[j, i]
-                        if s < score2
-                            if s < score
-                                score2, label2 = score, label
-                                score, label = s, j
-                            else
-                                score2, label2 = s, j
-                            end
-                        end
-                    end
-                    if label == 0
-                        best[i], labels[i] = T(Inf), 0
-                        next[i], next_labels[i] = T(Inf), 0
-                    elseif raw
-                        best[i] = score
-                        labels[i] = isfinite(score) ? label : 0
-                        next[i], next_labels[i] = score2, label2
-                    else
-                        xnorm = zero(T)
-                        @simd for l in 1:d
-                            xnorm += abs2(rows[l, i])
-                        end
-                        dist = score + xnorm
-                        if isfinite(dist)
-                            best[i], labels[i] = max(dist, zero(T)), label
-                        else
-                            best[i], labels[i] = T(Inf), 0
-                        end
-                        next[i], next_labels[i] = max(score2 + xnorm, zero(T)), label2
-                    end
-                end
-            end
-        else
-            Threads.@threads for i in 1:m
-                @inbounds begin
-                    score, label = T(Inf), 0
-                    for j in 1:k
-                        s = cnorm[j] + gram_all[j, i]
-                        if s < score
-                            score, label = s, j
-                        end
-                    end
-                    if label == 0
-                        best[i], labels[i] = T(Inf), 0
-                    elseif raw
-                        best[i] = score
-                        labels[i] = isfinite(score) ? label : 0
-                    else
-                        xnorm = zero(T)
-                        @simd for l in 1:d
-                            xnorm += abs2(rows[l, i])
-                        end
-                        dist = score + xnorm
-                        if isfinite(dist)
-                            best[i], labels[i] = max(dist, zero(T)), label
-                        else
-                            best[i], labels[i] = T(Inf), 0
-                        end
-                    end
-                end
-            end
-        end
-        any(iszero, view(labels, 1:m)) && throw_no_nearest()
-        return nothing
-    end
-    fill!(view(best, 1:m), T(Inf))
-    fill!(view(labels, 1:m), 0)
-    if second
-        fill!(view(next, 1:m), T(Inf))
-        fill!(view(next_labels, 1:m), 0)
-    end
+    block = size(ws.gram, 2)
     for first in 1:block:k
         width = min(block, k - first + 1)
-        gram = view(ws.gram, 1:width, 1:m)
-        mul!(gram, view(centers, :, first:(first + width - 1))', rows, T(-2), T(0))
+        gram = view(ws.gram, 1:m, 1:width)
+        mul!(gram, rows', view(centers, :, first:(first + width - 1)), T(-2), T(0))
+        select_block!(
+            ws, gram, cnorm, rows, m, first - 1, second, raw, first == 1, first + width - 1 == k
+        )
+    end
+    any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
+    return nothing
+end
+
+# Behind a function barrier, so that the threaded closure captures nothing
+# that the loop above rebinds.
+function select_block!(
+        ws::AssignWorkspace{T}, gram, cnorm, rows, m, offset, second, raw, init, final
+    ) where {T}
+    tile = clamp(cld(m, Threads.nthreads()), SELECT_TILE_MIN, SELECT_TILE)
+    Threads.@threads for lo in 1:tile:m
+        hi = min(lo + tile - 1, m)
         if second
-            Threads.@threads for i in 1:m
-                @inbounds begin
-                    score, label = best[i], labels[i]
-                    score2, label2 = next[i], next_labels[i]
-                    for j in 1:width
-                        s = cnorm[first + j - 1] + gram[j, i]
-                        if s < score2
-                            if s < score
-                                score2, label2 = score, label
-                                score, label = s, first + j - 1
-                            else
-                                score2, label2 = s, first + j - 1
-                            end
-                        end
-                    end
-                    best[i], labels[i] = score, label
-                    next[i], next_labels[i] = score2, label2
-                end
-            end
+            select_tile2!(
+                ws.distances, ws.labels, ws.second_distances, ws.second_labels,
+                gram, cnorm, offset, lo, hi, init,
+            )
         else
-            Threads.@threads for i in 1:m
-                @inbounds begin
-                    score, label = best[i], labels[i]
-                    for j in 1:width
-                        s = cnorm[first + j - 1] + gram[j, i]
-                        if s < score
-                            score, label = s, first + j - 1
-                        end
-                    end
-                    best[i], labels[i] = score, label
-                end
+            select_tile!(ws.distances, ws.labels, gram, cnorm, offset, lo, hi, init)
+        end
+        final && finish_tile!(ws, rows, lo, hi, second, raw)
+    end
+    return nothing
+end
+
+"""
+Lowest score `cnorm[offset + j] + gram[i, j]` of the points `lo:hi`, merged
+into `best` and `labels` (started afresh with `init`). The loop runs over
+points for each centroid: strict `<` in increasing label order keeps the
+lowest label on ties, and a NaN score never wins.
+"""
+function select_tile!(best, labels, gram, cnorm, offset, lo, hi, init)
+    T = eltype(best)
+    @inbounds begin
+        if init
+            @simd for i in lo:hi
+                best[i] = T(Inf)
+                labels[i] = 0
+            end
+        end
+        for j in axes(gram, 2)
+            c = cnorm[offset + j]
+            label = offset + j
+            @simd for i in lo:hi
+                s = c + gram[i, j]
+                better = s < best[i]
+                best[i] = ifelse(better, s, best[i])
+                labels[i] = ifelse(better, label, labels[i])
             end
         end
     end
-    Threads.@threads for i in 1:m
-        @inbounds begin
-            labels[i] == 0 && continue
-            if raw
-                isfinite(best[i]) || (labels[i] = 0)   # reported below
-                continue
+    return nothing
+end
+
+"As `select_tile!`, keeping the runner-up too: on ties it is the higher label."
+function select_tile2!(best, labels, next, next_labels, gram, cnorm, offset, lo, hi, init)
+    T = eltype(best)
+    @inbounds begin
+        if init
+            @simd for i in lo:hi
+                best[i] = T(Inf)
+                labels[i] = 0
+                next[i] = T(Inf)
+                next_labels[i] = 0
             end
+        end
+        for j in axes(gram, 2)
+            c = cnorm[offset + j]
+            label = offset + j
+            @simd for i in lo:hi
+                s = c + gram[i, j]
+                b1, b2 = best[i], next[i]
+                l1 = labels[i]
+                lt1 = s < b1
+                lt2 = s < b2
+                next[i] = ifelse(lt1, b1, ifelse(lt2, s, b2))
+                next_labels[i] = ifelse(lt1, l1, ifelse(lt2, label, next_labels[i]))
+                best[i] = ifelse(lt1, s, b1)
+                labels[i] = ifelse(lt1, label, l1)
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+Turn the scores of the points `lo:hi` into results: add `‖x‖²` unless `raw`,
+clamp at zero, and give label 0 (reported by the caller) to a point whose
+best score is not finite.
+"""
+function finish_tile!(ws::AssignWorkspace{T}, rows, lo, hi, second, raw) where {T}
+    best, labels = ws.distances, ws.labels
+    next, next_labels = ws.second_distances, ws.second_labels
+    @inbounds for i in lo:hi
+        if labels[i] == 0
+            best[i] = T(Inf)
+            if second
+                next[i], next_labels[i] = T(Inf), 0
+            end
+        elseif raw
+            isfinite(best[i]) || (labels[i] = 0)
+        else
             xnorm = zero(T)
             @simd for l in axes(rows, 1)
                 xnorm += abs2(rows[l, i])
@@ -282,12 +274,11 @@ function assign_block!(
             if isfinite(dist)
                 best[i] = max(dist, zero(T))
             else
-                labels[i] = 0   # reported below
+                best[i], labels[i] = T(Inf), 0
             end
             second && (next[i] = max(next[i] + xnorm, zero(T)))
         end
     end
-    any(iszero, view(labels, 1:m)) && throw_no_nearest()
     return nothing
 end
 
