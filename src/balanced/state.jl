@@ -121,15 +121,30 @@ mutable struct BalancedEmeansState{
     const cap_stats::CapStats
     const cap_ws::CapWorkspace{T}
     const workspace::W
-    # The repair rounds search here, so `workspace` keeps the batch loaded.
-    const repair_workspace::W
+    # The repair rounds search here, so `workspace` keeps the batch loaded;
+    # `nothing` when the cap has no repair round.
+    const repair_workspace::Union{Nothing, W}
 end
 
 """
-Largest default chunk of the repair workspace: the repair rounds search only
-the points evicted by the cap, usually a small part of the batch.
+Largest chunk of the repair workspace: the repair rounds search only the
+points evicted by the cap, usually a small part of the batch.
 """
 const REPAIR_CHUNK = 4096
+
+"Largest inner-product buffer of the repair workspace, in elements."
+const REPAIR_GRAM_BUDGET = GRAM_BUDGET ÷ 16
+
+"""
+Chunk of the repair workspace: at most `REPAIR_CHUNK` points, the batch, the
+`chunk_size` given, and what keeps its inner products within
+`REPAIR_GRAM_BUDGET` elements.
+"""
+function repair_chunk(batch, k, centroid_block, chunk_size)
+    limit = chunk_size === nothing ? batch : Int(chunk_size)
+    block = min(Int(k), Int(centroid_block))
+    return max(1, min(limit, REPAIR_CHUNK, REPAIR_GRAM_BUDGET ÷ block))
+end
 
 function BalancedEmeansState(
         d::Integer,
@@ -155,10 +170,14 @@ function BalancedEmeansState(
     workspace = make_workspace(
         T, backend, kernels, d, k, chunk_size; centroid_block, max_points = batch
     )
-    repair_workspace = make_workspace(
-        T, backend, kernels, d, k, chunk_size;
-        centroid_block, max_points = min(batch, REPAIR_CHUNK),
-    )
+    repair_workspace = if recipe.cap && recipe.cap_rounds > 0
+        make_workspace(
+            T, backend, kernels, d, k, repair_chunk(batch, k, centroid_block, chunk_size);
+            centroid_block,
+        )
+    else
+        nothing
+    end
     return BalancedEmeansState{
         T,
         A,
@@ -202,7 +221,9 @@ function BalancedEmeansState(
         0.0,
         BalancedEpochStats[],
         CapStats(0, 0, 0, 0, 0),
-        CapWorkspace{T}(k, batch, chunk_length(repair_workspace)),
+        CapWorkspace{T}(
+            k, batch, repair_workspace === nothing ? 0 : chunk_length(repair_workspace)
+        ),
         workspace,
         repair_workspace,
     )
@@ -254,10 +275,14 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
 end
 
 """
-Sum of the squared norms of the first `len` points of the workspace. On the
-host they come from the last `assign_block!(...; energy=true)`.
+Sum of the squared norms of the first `len` points of `ws.rows`. On the host
+they come from the last `assign_block!(...; energy=true)` when it scored
+exactly these points, and are computed afresh otherwise.
 """
-rows_energy(ws::AssignWorkspace, len::Integer) = sum(view(ws.row_energy, 1:len))
+function rows_energy(ws::AssignWorkspace, len::Integer)
+    ws.energy_points[] == len && return sum(view(ws.row_energy, 1:len))
+    return sum(x -> abs2(Float64(x)), view(ws.rows, :, 1:len))
+end
 rows_energy(ws::KernelWorkspace, len::Integer) = Float64(sum(abs2, view(ws.rows, :, 1:len)))
 
 "Overwrite the workspace labels with `labels[first:first+len-1]`."
@@ -442,7 +467,7 @@ end
 function masked_search!(
         st::BalancedEmeansState{T}, X::AbstractMatrix, index, positions::Vector{Int}
     ) where {T}
-    ws = st.repair_workspace
+    ws = something(st.repair_workspace)   # built whenever the cap has repair rounds
     cws = st.cap_ws
     masked = cws.masked_norms
     masked .= ifelse.(st.full, T(Inf), st.host_norms)

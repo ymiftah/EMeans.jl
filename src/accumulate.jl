@@ -89,6 +89,10 @@ Stable counting sort of the positions of `labels` in `1:k`: cluster `a` owns
 `order[offsets[a]:offsets[a + 1] - 1]`, in increasing position.
 """
 function group_labels!(order::Vector{Int}, offsets::Vector{Int}, labels, k::Integer)
+    # The loops below index both buffers without bounds checks.
+    length(order) >= length(labels) && length(offsets) == k + 1 || throw(
+        ArgumentError("group_labels! needs order ≥ $(length(labels)) and offsets = $(k + 1) long")
+    )
     fill!(offsets, 0)
     @inbounds for a in labels
         (1 <= a <= k) && (offsets[a + 1] += 1)

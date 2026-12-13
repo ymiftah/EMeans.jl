@@ -1,5 +1,6 @@
 # Nearest-centroid assignment and the per-batch statistics, against brute force.
 using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
+using EMeans: load_points!, rows_energy, group_labels!
 
 @testset "assign" begin
     rng = MersenneTwister(1)
@@ -87,6 +88,31 @@ using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
             @test_throws ArgumentError assign(C, bad)
         end
     end
+
+    @testset "workspace checks and row energy" begin
+        cn = column_norms!(zeros(Float32, 23), C)
+        ws = AssignWorkspace{Float32}(7, 23, 100)
+        load_points!(ws, X, 1:500, 1, 100)
+        energy = [sum(abs2, Float64.(X[:, i])) for i in 1:100]
+        # Before any energy was computed, and after a scoring without it, the
+        # energy is computed afresh from the points.
+        @test rows_energy(ws, 100) ≈ sum(energy)
+        assign_block!(ws, 100, C, cn; energy = true)
+        @test ws.row_energy[1:100] == energy
+        @test rows_energy(ws, 100) == sum(energy)
+        @test rows_energy(ws, 60) ≈ sum(energy[1:60])        # other points: afresh
+        load_points!(ws, X, 1:500, 101, 100)                   # new points
+        @test rows_energy(ws, 100) ≈ sum(sum(abs2, Float64.(X[:, i])) for i in 101:200)
+        # The selection writes without bounds checks: the sizes are checked first.
+        @test_throws ArgumentError assign_block!(ws, 101, C, cn)
+        @test_throws DimensionMismatch assign_block!(ws, 100, C, cn[1:22])
+        minimal = AssignWorkspace{Float32}(7, 23, 100; minimal = true)
+        rows = X[:, 1:100]
+        assign_block!(minimal, 100, C, cn; rows)
+        @test minimal.labels[1:100] == nearest[1:100]
+        @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, second = true)
+        @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, energy = true)
+    end
 end
 
 @testset "accumulate_block!" begin
@@ -122,4 +148,8 @@ end
     wide_sums, wide_counts = zeros(Float64, d, k), zeros(Float64, k)
     accumulate_block!(wide_sums, wide_counts, nothing, rows, labels, centers, nothing)
     @test wide_sums ≈ expected_sums && wide_counts == counts
+
+    # The grouping indexes its buffers without bounds checks: sizes are checked.
+    @test_throws ArgumentError group_labels!(zeros(Int, m - 1), zeros(Int, k + 1), labels, k)
+    @test_throws ArgumentError group_labels!(zeros(Int, m), zeros(Int, k), labels, k)
 end

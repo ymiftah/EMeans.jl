@@ -461,6 +461,25 @@ end
         @test_throws ArgumentError BalancedEmeansState(6, k, n; eltype = Float16)
     end
 
+    @testset "repair workspace" begin
+        chunk(st) = EMeans.chunk_length(st.repair_workspace)
+        # Small even when the main workspace is large, or given a large chunk.
+        st = BalancedEmeansState(6, k, n; batch_size = 8192, chunk_size = 8192)
+        @test EMeans.chunk_length(st.workspace) == 8192
+        @test chunk(st) == EMeans.REPAIR_CHUNK
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512)) == 512
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512, chunk_size = 100)) == 100
+        # Its inner products stay within budget for many centroids.
+        wide = BalancedEmeansState(4, 5000, 20_000; batch_size = 1024)
+        @test chunk(wide) < 1024
+        @test length(wide.repair_workspace.gram) <= EMeans.REPAIR_GRAM_BUDGET
+        # None without repair rounds.
+        @test BalancedEmeansState(6, k, n; cap = false).repair_workspace === nothing
+        @test BalancedEmeansState(6, k, n; cap_rounds = 0).repair_workspace === nothing
+        r = emeans_balanced(X, k; nepochs = 4, cap_rounds = 0, rng = MersenneTwister(5))
+        @test r.cap_stats.rounds == 0 && sum(counts(r)) == n
+    end
+
     @testset "backends" begin
         cpu_kernels = fit(; kernels = true)
         # Several chunks per batch on a device, with repair rounds.

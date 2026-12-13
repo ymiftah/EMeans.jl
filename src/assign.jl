@@ -24,6 +24,7 @@ struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
     second_distances::Vector{T}   # runner-up, filled on request
     second_labels::Vector{Int}
     row_energy::Vector{Float64}   # ‖x‖² of each point, filled on request
+    energy_points::Base.RefValue{Int}   # points of `rows` that `row_energy` holds
     # Grouping of the points by label, for `accumulate_block!`.
     order::Vector{Int}            # chunk
     offsets::Vector{Int}          # k + 1
@@ -54,7 +55,8 @@ function AssignWorkspace{T}(
         Vector{Int}(undef, chunk),
         Vector{T}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : chunk),
-        Vector{Float64}(undef, minimal ? 0 : chunk),
+        zeros(Float64, minimal ? 0 : chunk),
+        Ref(0),
         Vector{Int}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : Int(k) + 1),
     )
@@ -80,6 +82,7 @@ function load_points!(
     )
     rows = ws.rows
     d = size(rows, 1)
+    ws.energy_points[] = 0
     Threads.@threads for i in 1:len
         col = index[first + i - 1]
         @inbounds @simd for l in 1:d
@@ -126,11 +129,17 @@ end
 "Most points per task in the selection: their running best stays in the L1 cache."
 const SELECT_TILE = 1024
 
-"Fewest points per task in the selection, so that each task has work to vectorise."
+"""
+Fewest points per task in the selection, so that each task has work to
+vectorise. Blocks of at most this many points are selected on one task, which
+for a very large `k` can be slower than spreading their few points over the
+threads.
+"""
 const SELECT_TILE_MIN = 64
 
 """
-    assign_block!(ws, m, centers, cnorm; second=false)
+    assign_block!(ws, m, centers, cnorm; second=false, raw=false, energy=false,
+                  rows=view(ws.rows, :, 1:m))
 
 Assign the first `m` points of `ws.rows` to their nearest column of `centers`.
 `cnorm` holds the squared norms of the centroids. On return `ws.labels[1:m]`
@@ -147,7 +156,11 @@ without adding `‖x‖²`. Spherical mode uses this with `cnorm` set to zero: t
 score is then `−2⟨x, c_j⟩`, smallest for the most similar centroid.
 
 With `energy=true`, `ws.row_energy[1:m]` also receives `‖x‖²` of each point,
-summed in `Float64`.
+summed in `Float64`; `rows_energy` reads them back when they are those of
+`ws.rows`.
+
+`rows` replaces the points of `ws.rows`, for instance by columns of the data
+themselves. `need_objective` is used by the device workspace only.
 
 The centroids are scored in blocks of `size(ws.gram, 2)`: one BLAS call per
 block into the point-major `ws.gram`, then a threaded selection over tiles of
@@ -167,6 +180,20 @@ function assign_block!(
     ) where {T}
     k = size(centers, 2)
     block = size(ws.gram, 2)
+    # The selection writes the per-point buffers without bounds checks.
+    m <= size(ws.gram, 1) || throw(
+        ArgumentError("the workspace holds $(size(ws.gram, 1)) points, not $m")
+    )
+    size(rows, 2) == m && length(cnorm) == k || throw(
+        DimensionMismatch("expected $m points and $k centroid norms")
+    )
+    second && length(ws.second_labels) < m && throw(
+        ArgumentError("this workspace keeps no runner-up; build it with minimal=false")
+    )
+    energy && length(ws.row_energy) < m && throw(
+        ArgumentError("this workspace keeps no row energy; build it with minimal=false")
+    )
+    ws.energy_points[] = 0
     for first in 1:block:k
         width = min(block, k - first + 1)
         gram = view(ws.gram, 1:m, 1:width)
@@ -176,6 +203,8 @@ function assign_block!(
             first == 1, first + width - 1 == k,
         )
     end
+    # The energies stand for `ws.rows` only when the points came from there.
+    energy && rows isa SubArray && parent(rows) === ws.rows && (ws.energy_points[] = m)
     any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
     return nothing
 end
