@@ -128,4 +128,37 @@ end
         @test emeans(X, 40; nepochs = 1, revival = 0.1, rng = MersenneTwister(1)).handover_stats ===
             nothing
     end
+
+    @testset "spherical, fractional-epoch, and Float64 handover" begin
+        X = blobs(MersenneTwister(30), 8, 40, 250)
+        Xs = EMeans.normalize_columns!(copy(X), X)
+        rs = emeans(Xs, 40; nepochs = 1, spherical = true, rng = MersenneTwister(1))
+        @test last(rs.stats).nsplits > 0
+        @test rs.handover_stats !== nothing
+        @test rs.handover_stats.second + rs.handover_stats.searched + rs.handover_stats.twins > 0
+        @test all(in(1:40), assignments(rs))
+        @test counts(rs) == [count(==(j), assignments(rs)) for j in 1:40]
+        @test is_mean_of_members(rs.centers, Xs, assignments(rs); direction = true)
+
+        for (nepochs, batch_size) in ((0.6, nothing), (1.6, 2000))
+            rf = emeans(X, 40; nepochs, batch_size, rng = MersenneTwister(1))
+            @test last(rf.stats).nsplits > 0
+            @test rf.handover_stats !== nothing
+            @test rf.handover_stats.second + rf.handover_stats.searched + rf.handover_stats.twins >
+                0
+            @test count(>(0), assignments(rf)) == last(rf.recipe.epoch_rows)
+            @test counts(rf) == [count(==(j), assignments(rf)) for j in 1:40]
+            @test is_mean_of_members(rf.centers, X, assignments(rf))
+        end
+
+        X64 = Float64.(X)
+        r64 = emeans(X64, 40; nepochs = 1, rng = MersenneTwister(1))
+        @test r64.centers isa Matrix{Float64}
+        @test last(r64.stats).nsplits > 0
+        @test r64.handover_stats !== nothing
+        @test r64.handover_stats.second + r64.handover_stats.searched + r64.handover_stats.twins >
+            0
+        @test counts(r64) == [count(==(j), assignments(r64)) for j in 1:40]
+        @test is_mean_of_members(r64.centers, X64, assignments(r64); rtol = 1.0e-10)
+    end
 end

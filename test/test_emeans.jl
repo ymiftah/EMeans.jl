@@ -36,6 +36,27 @@ using Clustering: Clustering, kmeans
             r = emeans(X, 2; init, nepochs, batch_size = 4, alpha0 = 1)
             @test r.centers == line(1.5, 100)
         end
+        # A cluster empty in the first batch (alpha0 = 1) keeps its position
+        # and updates cleanly in the second batch.
+        st = EmeansState(1, 2, 4; nepochs = 1, batch_size = 2, alpha0 = 1, revival = :none)
+        begin!(st, line(0, 100))
+        step!(st, line(0, 1))
+        @test st.centers == line(0.5, 100)
+        step!(st, line(99, 100))
+        @test st.centers == line(0.5, 99.5)
+        end_epoch!(st)
+        @test finalize!(st) == line(0.5, 99.5)
+        r = emeans(
+            line(99, 0, 1, 100),
+            2;
+            init = line(0, 100),
+            nepochs = 1,
+            batch_size = 2,
+            alpha0 = 1,
+            revival = :none,
+            rng = MersenneTwister(1),
+        )
+        @test r.centers == line(0.5, 99.5)
     end
 
     @testset "revival starts on the fifth update" begin
@@ -116,6 +137,17 @@ using Clustering: Clustering, kmeans
         plain = emeans(X, 8; rng = MersenneTwister(5), kwargs...)
         @test (loose.centers, assignments(loose)) == (plain.centers, assignments(plain))
         @test_throws ArgumentError emeans(X, 8; max_points_per_centroid = 0)
+        # Training with a binding cap matches training directly on the subset.
+        init = X[:, 1:8]
+        capped_init = emeans(
+            X, 8; init, max_points_per_centroid = 10, rng = MersenneTwister(5), kwargs...
+        )
+        rng_ref = MersenneTwister(5)
+        kept = sort!(Clustering.initseeds(:rand, X, 80; rng = rng_ref))
+        @test kept == findall(>(0), assignments(capped_init))
+        ref = emeans(X[:, kept], 8; init, rng = rng_ref, kwargs...)
+        @test capped_init.centers == ref.centers
+        @test assignments(capped_init)[kept] == assignments(ref)
     end
 
     @testset "fresh runs are deterministic and leave the global generator alone" begin
