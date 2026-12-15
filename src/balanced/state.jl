@@ -74,14 +74,14 @@ data fits in memory.
 
 ```julia
 st = BalancedEmeansState(d, k, n)
-begin!(st, initial_centers)                 # d×k
+start_training!(st, initial_centers)                 # d×k
 for pass in 1:st.recipe.nepochs
     for _ in 1:st.recipe.steps_per_pass
-        labels = step!(st, batch)           # d×batch_size, a fresh batch
+        labels = train_on_batch!(st, batch)           # d×batch_size, a fresh batch
     end
-    end_epoch!(st)
+    finish_pass!(st)
 end
-centers = finalize!(st)
+centers = finish_training!(st)
 st.bias                                     # the bias of each cluster
 ```
 
@@ -242,11 +242,11 @@ end
 
 function require_running(st::BalancedEmeansState)
     st.progress.phase === :running && return nothing
-    st.progress.phase === :new && throw(ArgumentError("call begin! before training"))
+    st.progress.phase === :new && throw(ArgumentError("call start_training! before training"))
     return throw(ArgumentError("this run is finished; create a new BalancedEmeansState"))
 end
 
-function start_epoch!(st::BalancedEmeansState)
+function reset_totals_for_new_pass!(st::BalancedEmeansState)
     st.progress.epoch_points = 0
     st.progress.splits_before = st.progress.nsplits
     st.progress.inplace_before = st.progress.ninplace
@@ -256,13 +256,13 @@ function start_epoch!(st::BalancedEmeansState)
 end
 
 """
-    begin!(st::BalancedEmeansState, initial_centers)
+    start_training!(st::BalancedEmeansState, initial_centers)
 
 Copy the `d×k` initial centroids into `st` and start the run.
 """
-function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real})
+function start_training!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real})
     st.progress.phase === :new ||
-        throw(ArgumentError("begin! was already called; create a new BalancedEmeansState"))
+        throw(ArgumentError("start_training! was already called; create a new BalancedEmeansState"))
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(initial_centers)), " *
@@ -271,7 +271,7 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.progress.phase = :running
-    start_epoch!(st)
+    reset_totals_for_new_pass!(st)
     st.progress.start_time = time()
     return st
 end
@@ -308,12 +308,12 @@ function biased_norms!(st::BalancedEmeansState{T}) where {T}
 end
 
 """
-    step!(st::BalancedEmeansState, X) -> labels
+    train_on_batch!(st::BalancedEmeansState, X) -> labels
 
 Train on one batch of exactly `st.recipe.batch_size` points, the columns of
 `X`. Returns the cluster each point was given to, after the capacity cap.
 """
-function step!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
+function train_on_batch!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
     X = one_based(X)
     size(X, 1) == st.recipe.d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), expected $(st.recipe.d)"))
@@ -338,9 +338,9 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     recipe = st.recipe
     batch, k = recipe.batch_size, recipe.k
     st.progress.epoch <= recipe.nepochs ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
+        throw(ArgumentError("all passes are complete; call finish_training!"))
     st.progress.epoch_points < recipe.pass_rows ||
-        throw(ArgumentError("the pass is complete; call end_epoch!"))
+        throw(ArgumentError("the pass is complete; call finish_pass!"))
     length(index) == batch || throw(
         ArgumentError(
             "a batch needs exactly $batch points, got $(length(index)): the " *
@@ -560,15 +560,15 @@ function revive!(st::BalancedEmeansState{T}) where {T}
 end
 
 """
-    end_epoch!(st::BalancedEmeansState) -> BalancedEpochStats
+    finish_pass!(st::BalancedEmeansState) -> BalancedEpochStats
 
 Finish a pass once all its batches were supplied, and record its statistics.
 """
-function end_epoch!(st::BalancedEmeansState)
+function finish_pass!(st::BalancedEmeansState)
     require_running(st)
     recipe = st.recipe
     st.progress.epoch <= recipe.nepochs ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
+        throw(ArgumentError("all passes are complete; call finish_training!"))
     rows = recipe.pass_rows
     st.progress.epoch_points == rows ||
         throw(ArgumentError("the pass received $(st.progress.epoch_points) points, expected $rows"))
@@ -583,21 +583,21 @@ function end_epoch!(st::BalancedEmeansState)
     )
     push!(st.stats, stat)
     st.progress.epoch += 1
-    st.progress.epoch <= recipe.nepochs && start_epoch!(st)
+    st.progress.epoch <= recipe.nepochs && reset_totals_for_new_pass!(st)
     return stat
 end
 
 """
-    finalize!(st::BalancedEmeansState) -> AbstractMatrix
+    finish_training!(st::BalancedEmeansState) -> AbstractMatrix
 
 Finish the run and return the `d×k` centroids: the moving averages as they
 are (balanced training takes no closing mean).
 """
-function finalize!(st::BalancedEmeansState)
+function finish_training!(st::BalancedEmeansState)
     st.progress.phase === :done && return st.centers
     require_running(st)
     st.progress.epoch > st.recipe.nepochs ||
-        throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
+        throw(ArgumentError("finish_training! needs every pass finished by finish_pass!"))
     st.progress.phase = :done
     return st.centers
 end

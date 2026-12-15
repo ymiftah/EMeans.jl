@@ -8,49 +8,49 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
     @testset "statistics, closing mean and result ownership" begin
         init = line(0, 10)
         st = EmeansState(1, 2, 4; nepochs = 1, batch_size = 4, alpha0 = 0.5, revival = :none)
-        begin!(st, init)
-        init .= 7                                   # begin! copied the centroids
+        start_training!(st, init)
+        init .= 7                                   # start_training! copied the centroids
         @test st.centers == line(0, 10)
         @test st.usage == fill(Float32(INIT_USAGE), 2)
-        stats = accumulate!(st, line(1, 1, 3, 3))
+        stats = assign_batch_and_accumulate_statistics!(st, line(1, 1, 3, 3))
         @test (stats.n, stats.objective, stats.labels) == (4, 20.0, [1, 1, 1, 1])
         @test st.centers == line(0, 10)             # accumulating moves nothing
-        update!(st, stats)
+        move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
         # EMA of sums over EMA of counts: 0.5 · 8 / (0.5 · 2⁻¹⁶ + 0.5 · 4).
         @test st.centers ≈ line(8 / (4 + 2.0^-16), 10) rtol = 2.0e-7
-        end_epoch!(st)
-        centers = finalize!(st)
+        finish_pass!(st)
+        centers = finish_training!(st)
         @test centers == line(2, 10)                # the exact mean; untouched stays
-        @test finalize!(st) === centers
+        @test finish_training!(st) === centers
     end
 
     @testset "single-run guard and misuse" begin
         X = randn(MersenneTwister(5), Float32, 3, 40)
         st = EmeansState(3, 4, 40; batch_size = 16, nepochs = 1, revival = :none)
-        @test_throws ArgumentError accumulate!(st, X[:, 1:16])      # before begin!
-        @test_throws DimensionMismatch begin!(st, X[:, 1:5])
-        begin!(st, X[:, 1:4])
-        @test_throws ArgumentError begin!(st, X[:, 1:4])
-        @test_throws DimensionMismatch accumulate!(st, X[1:2, 1:16])
-        @test_throws ArgumentError accumulate!(st, X[:, 1:17])      # more than a batch
-        partial = accumulate!(st, X[:, 1:10])
-        @test_throws ArgumentError update!(st, partial)             # incomplete batch
-        complete = accumulate!(st, X[:, 11:16])
-        @test_throws ArgumentError update!(st, partial)  # not the last statistics
-        @test_throws ArgumentError end_epoch!(st)                   # a batch is pending
-        update!(st, complete)
-        step!(st, X[:, 17:32])
-        @test_throws ArgumentError finalize!(st)  # the pass is not finished
-        @test length(step!(st, X[:, 33:40])) == 8  # the remainder of the pass
-        @test_throws ArgumentError accumulate!(st, X[:, 1:1])       # the pass is complete
-        end_epoch!(st)
-        @test_throws ArgumentError end_epoch!(st)
-        @test_throws ArgumentError accumulate!(st, X[:, 1:1])  # all passes are complete
-        centers = copy(finalize!(st))
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:16])      # before start_training!
+        @test_throws DimensionMismatch start_training!(st, X[:, 1:5])
+        start_training!(st, X[:, 1:4])
+        @test_throws ArgumentError start_training!(st, X[:, 1:4])
+        @test_throws DimensionMismatch assign_batch_and_accumulate_statistics!(st, X[1:2, 1:16])
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:17])      # more than a batch
+        partial = assign_batch_and_accumulate_statistics!(st, X[:, 1:10])
+        @test_throws ArgumentError move_centroids_toward_batch_means!(st, partial)             # incomplete batch
+        complete = assign_batch_and_accumulate_statistics!(st, X[:, 11:16])
+        @test_throws ArgumentError move_centroids_toward_batch_means!(st, partial)  # not the last statistics
+        @test_throws ArgumentError finish_pass!(st)                   # a batch is pending
+        move_centroids_toward_batch_means!(st, complete); revive_underused_clusters_when_due!(st)
+        train_on_batch!(st, X[:, 17:32])
+        @test_throws ArgumentError finish_training!(st)  # the pass is not finished
+        @test length(train_on_batch!(st, X[:, 33:40])) == 8  # the remainder of the pass
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:1])       # the pass is complete
+        finish_pass!(st)
+        @test_throws ArgumentError finish_pass!(st)
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:1])  # all passes are complete
+        centers = copy(finish_training!(st))
         # A finished state refuses a second run and keeps its result.
-        @test_throws ArgumentError begin!(st, X[:, 1:4])
-        @test_throws ArgumentError accumulate!(st, X[:, 1:16])
-        @test finalize!(st) == centers
+        @test_throws ArgumentError start_training!(st, X[:, 1:4])
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:16])
+        @test finish_training!(st) == centers
         @test occursin("phase=:done", sprint(show, st))
 
         @test_throws ArgumentError EmeansState(3, 4, 40; revival = :sometimes)
@@ -63,22 +63,22 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
             0.25 10 0.5 10.25 0 10.5 0.5 10 0.25 10.25 0.5 10.5 0
             0 10.25 0.25 10 0.25 10.25 0 10.5 0.5 10.5 0.5 10.5 0
         ]
-        make() = begin!(
+        make() = start_training!(
             EmeansState(2, 2, 13; nepochs = 2, batch_size = 4, alpha0 = 0.3, chunk_size = 2),
             Float32[0 10; 0 10],
         )
         whole, chunked = make(), make()
-        @test accumulate!(chunked, X[:, 1:0]).n == 0
+        @test assign_batch_and_accumulate_statistics!(chunked, X[:, 1:0]).n == 0
         counted = frozen = labelled = summed = true
         for _ in 1:2
             for first in 1:4:13
                 batch = X[:, first:min(first + 3, 13)]
-                reference = accumulate!(whole, batch)
+                reference = assign_batch_and_accumulate_statistics!(whole, batch)
                 before = copy(chunked.centers)
                 stats = nothing
                 for offset in 1:2:size(batch, 2)
                     part = batch[:, offset:min(offset + 1, end)]
-                    stats = accumulate!(chunked, part)
+                    stats = assign_batch_and_accumulate_statistics!(chunked, part)
                     counted &= stats.n == offset - 1 + size(part, 2)
                     frozen &= chunked.centers == before
                     nearest = [
@@ -86,56 +86,77 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
                     ]
                     labelled &= stats.labels == nearest
                     # An empty piece changes nothing.
-                    counted &= accumulate!(chunked, X[:, 1:0]).n == stats.n
+                    counted &= assign_batch_and_accumulate_statistics!(chunked, X[:, 1:0]).n == stats.n
                 end
                 summed &=
                     stats.objective ≈ reference.objective &&
                     chunked.batch_sums ≈ whole.batch_sums &&
                     chunked.batch_counts == whole.batch_counts
-                update!(whole, reference)
-                update!(chunked, stats)
+                move_centroids_toward_batch_means!(whole, reference); revive_underused_clusters_when_due!(whole)
+                move_centroids_toward_batch_means!(chunked, stats); revive_underused_clusters_when_due!(chunked)
             end
-            end_epoch!(whole)
-            end_epoch!(chunked)
+            finish_pass!(whole)
+            finish_pass!(chunked)
         end
         @test counted
         @test frozen
         @test labelled
         @test summed
-        @test finalize!(chunked) ≈ finalize!(whole)
+        @test finish_training!(chunked) ≈ finish_training!(whole)
         @test [s.objective for s in chunked.stats] ≈ [s.objective for s in whole.stats]
     end
 
+    @testset "the revival check is not skipped" begin
+        # After the batch where a check is due, the next batch and the end of
+        # the pass both wait for `revive_underused_clusters_when_due!`.
+        every = EMeans.CHECK_UNUSED_EVERY
+        X = randn(MersenneTwister(11), Float32, 2, 4 * every)
+        st = start_training!(
+            EmeansState(2, 3, 4 * every; nepochs = 1, batch_size = 4), X[:, 1:3]
+        )
+        for b in 1:every
+            stats = assign_batch_and_accumulate_statistics!(st, X[:, (4b - 3):(4b)])
+            move_centroids_toward_batch_means!(st, stats)
+            b < every && @test revive_underused_clusters_when_due!(st) == 0
+        end
+        @test st.progress.revival_check_due
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:4])
+        @test_throws ArgumentError finish_pass!(st)
+        @test revive_underused_clusters_when_due!(st) >= 0
+        @test !st.progress.revival_check_due
+        @test finish_pass!(st) isa EMeans.EpochStats
+    end
+
     @testset "failed multi-chunk batch resets accumulators" begin
-        st = begin!(
+        st = start_training!(
             EmeansState(2, 2, 8; nepochs = 1, batch_size = 4, alpha0 = 1.0, chunk_size = 2),
             Float32[0 10; 0 10],
         )
         bad = Float32[0 10 0 NaN32; 0 10 0 0]
-        @test_throws ArgumentError accumulate!(st, bad)
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, bad)
         @test st.progress.pending == 0
         @test iszero(st.batch_sums) && iszero(st.batch_counts)
         @test st.batch_removal === nothing || iszero(st.batch_removal)
         # A subsequent valid batch sees no leaked sums from chunk 1 of `bad`.
         good = Float32[1 1 9 9; 0 0 10 10]
-        stats = accumulate!(st, good)
+        stats = assign_batch_and_accumulate_statistics!(st, good)
         @test st.batch_counts == Float32[2, 2]
         @test st.batch_sums == Float32[2 18; 0 20]
-        update!(st, stats)
+        move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
     end
 
     @testset "closing statistics survive a mass-based revival" begin
         st = EmeansState(1, 2, 5; nepochs = 1, batch_size = 1, alpha0 = 0.5, revival = 0.1)
-        begin!(st, line(0, 100))
+        start_training!(st, line(0, 100))
         for value in 0:4
-            step!(st, line(value))
+            train_on_batch!(st, line(value))
         end
         @test st.progress.nsplits == 1                       # at the fifth update
         revived = st.centers[2]
         @test revived != 100
-        stat = end_epoch!(st)
+        stat = finish_pass!(st)
         @test (stat.imbalance, stat.nsplits) == (2.0, 1)
-        @test finalize!(st) == line(2, revived)
+        @test finish_training!(st) == line(2, revived)
     end
 
     @testset "large batch sums and closing mean" begin
@@ -144,14 +165,14 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         n = 2^24 + 2
         X = fill(0.25f0, 1, n)
         st = EmeansState(1, 1, n; nepochs = 1, batch_size = n, alpha0 = 1)
-        begin!(st, zeros(Float32, 1, 1))
-        @test accumulate!(st, view(X, :, 1:(2^24))).n == 2^24
-        stats = accumulate!(st, view(X, :, (2^24 + 1):n))
+        start_training!(st, zeros(Float32, 1, 1))
+        @test assign_batch_and_accumulate_statistics!(st, view(X, :, 1:(2^24))).n == 2^24
+        stats = assign_batch_and_accumulate_statistics!(st, view(X, :, (2^24 + 1):n))
         @test st.batch_sums == fill(n * 0.25, 1, 1)
         @test st.batch_counts == [n]
-        update!(st, stats)
-        end_epoch!(st)
-        @test finalize!(st) == fill(0.25f0, 1, 1)
+        move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
+        finish_pass!(st)
+        @test finish_training!(st) == fill(0.25f0, 1, 1)
     end
 
     @testset "mass-based revival" begin
@@ -172,7 +193,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
 
     @testset "split geometry" begin
         st = EmeansState(3, 3, 100; revival = 0.1, eltype = Float64, rng = MersenneTwister(7))
-        begin!(st, [1.0 5.0 9.0; 2.0 6.0 9.0; 3.0 7.0 9.0])
+        start_training!(st, [1.0 5.0 9.0; 2.0 6.0 9.0; 3.0 7.0 9.0])
         st.usage .= [8.0, 4.0, 0.0]
         st.axis_stats[:, 1] .= [0.0, 3.0, 4.0]        # ‖U‖ = 5 at axis_scale 1
         st.cluster_axes[:, 1] .= [0.0, 0.6, 0.8]
@@ -222,7 +243,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         # R follows the EMA of the margins d2 − d1 summed per cluster.
         X = randn(MersenneTwister(20), Float64, 4, 100)
         st = EmeansState(4, 5, 100; batch_size = 50, alpha0 = 0.4, eltype = Float64)
-        begin!(st, X[:, 1:5])
+        start_training!(st, X[:, 1:5])
         expected = zeros(5)
         for batch in (X[:, 1:50], X[:, 51:100])
             alpha = scheduled_alpha(st.recipe, st.progress.step)
@@ -235,14 +256,14 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
                 ) for j in 1:5
             ]
             expected .= (1 - alpha) .* expected .+ alpha .* margins
-            step!(st, batch)
+            train_on_batch!(st, batch)
         end
         @test st.removal ≈ expected rtol = 1.0e-8
 
         # A split halves the removal cost and, in the last pass of a
         # caller-driven run, restarts the closing sums of both ends.
         st = EmeansState(2, 3, 12; batch_size = 12, nepochs = 1, eltype = Float64)
-        begin!(st, [0.0 5.0 9.0; 0.0 5.0 9.0])
+        start_training!(st, [0.0 5.0 9.0; 0.0 5.0 9.0])
         st.usage .= [8.0, 4.0, 1.0]
         st.removal .= [6.0, 3.0, 0.0]
         st.progress.pass_sums .= 1

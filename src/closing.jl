@@ -7,7 +7,7 @@
 # mean of points that belong to it.
 
 """
-    handover_finish!(st, X, order, rows, labels, second) -> NamedTuple
+    repair_labels_of_clusters_revived_in_last_pass!(st, X, order, rows, labels, second) -> NamedTuple
 
 Repair the labels of the last pass and rebuild the closing sums. The pass
 visited the points `X[:, order[1:rows]]` in that order; `labels[i]` and
@@ -27,7 +27,7 @@ visited the points `X[:, order[1:rows]]` in that order; `labels[i]` and
 Returns the number of points handled by each rule: `second`, `searched`,
 `twins`.
 """
-function handover_finish!(
+function repair_labels_of_clusters_revived_in_last_pass!(
         st::EmeansState{T},
         X::AbstractMatrix,
         order::AbstractVector{<:Integer},

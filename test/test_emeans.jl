@@ -74,22 +74,22 @@ using Clustering: Clustering, kmeans
             # supplying each batch in two pieces, gives the same model.
             rng = MersenneTwister(7)
             st = EmeansState(1, 4, 31; rng = Random.Xoshiro(rand(rng, UInt64)), kwargs...)
-            begin!(st, init)
+            start_training!(st, init)
             order, frozen = Int[], true
             for pass_rows in rows
                 order = randperm(rng, 31)
                 for first in 1:7:pass_rows
                     batch = X[:, order[first:min(first + 6, pass_rows)]]
                     before = copy(st.centers)
-                    stats = accumulate!(st, batch[:, 1:min(2, end)])
-                    size(batch, 2) > 2 && (stats = accumulate!(st, batch[:, 3:end]))
+                    stats = assign_batch_and_accumulate_statistics!(st, batch[:, 1:min(2, end)])
+                    size(batch, 2) > 2 && (stats = assign_batch_and_accumulate_statistics!(st, batch[:, 3:end]))
                     frozen &= st.centers == before
-                    update!(st, stats)
+                    move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
                 end
-                end_epoch!(st)
+                finish_pass!(st)
             end
             @test frozen                            # accumulating moves nothing
-            @test finalize!(st) ≈ r.centers
+            @test finish_training!(st) ≈ r.centers
             @test [s.objective for s in st.stats] ≈ r.objective
             # Labels: those of the last pass, 0 for the points it did not visit.
             labels = assignments(r)

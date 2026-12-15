@@ -231,7 +231,7 @@ function train!(
         display::Symbol,
     )
     n = size(X, 2)
-    begin!(st, initial)
+    start_training!(st, initial)
     recipe = st.recipe
     trained = recipe.n
     display === :none || print_header(recipe)
@@ -245,12 +245,12 @@ function train!(
         for first in 1:batch:rows
             index = view(order, first:(first + batch - 1))
             codes = train_batch!(st, X, index)
-            capture && assignments !== nothing && scatter_labels!(assignments, index, codes)
+            capture && assignments !== nothing && write_batch_labels_at_point_positions!(assignments, index, codes)
         end
-        stat = end_epoch!(st)
+        stat = finish_pass!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
     end
-    centers = finalize!(st)
+    centers = finish_training!(st)
     counts = copy(st.pass_counts)
     if assignments !== nothing && rows < trained
         # The points the last pass skipped are routed with the final bias.

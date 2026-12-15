@@ -21,7 +21,7 @@ end
 """
     BatchStats
 
-What [`accumulate!`](@ref) returns: the number of points accumulated so far
+What [`assign_batch_and_accumulate_statistics!`](@ref) returns: the number of points accumulated so far
 for the current batch, their objective, and the labels of the points of the
 last call. The sums and counts stay in the [`EmeansState`](@ref).
 """
@@ -52,13 +52,16 @@ mutable struct EmeansProgress{M}
     nsplits::Int
     splits_before::Int
     axis_scale::Float64                  # the accumulator U is axis_scale * axis_stats
+    # Whether the batch just applied is one after which underused clusters are
+    # revived, and `revive_underused_clusters_when_due!` has not run yet.
+    revival_check_due::Bool
     # Set by `emeans` for the last pass, when it repairs labels after revivals.
     handover::Union{Nothing, Handover}
     # Spherical mode: whether `unit_centers` matches `centers`.
     unit_valid::Bool
     # The only constructor: a run that has not begun.
     function EmeansProgress{M}() where {M}
-        return new{M}(:new, 0, 1, 0, 0.0, 0, 0.0, 0.0, nothing, 0, 0, 1.0, nothing, false)
+        return new{M}(:new, 0, 1, 0, 0.0, 0, 0.0, 0.0, nothing, 0, 0, 1.0, false, nothing, false)
     end
 end
 
@@ -70,18 +73,27 @@ for the caller-driven loop. Use [`emeans`](@ref) when the data fits in memory.
 
 ```julia
 st = EmeansState(d, k, n)
-begin!(st, initial_centers)                # d×k
+start_training!(st, initial_centers)                # d×k
 for rows in st.recipe.epoch_rows           # points to supply in each pass
     # supply `rows` points in batches of st.recipe.batch_size (the last one
     # of a pass may be smaller), each point at most once per pass
-    update!(st, accumulate!(st, batch))    # batch is d×m
-    end_epoch!(st)
+    train_on_batch!(st, batch)             # batch is d×m
+    finish_pass!(st)
 end
-centers = finalize!(st)
+centers = finish_training!(st)
 ```
 
-A batch may be supplied in several `accumulate!` calls; pass the statistics of
-the last call to `update!`. The caller loads and shuffles the points.
+`train_on_batch!` runs the four steps of the algorithm on one batch:
+
+```julia
+statistics = assign_batch_and_accumulate_statistics!(st, batch)   # steps 1 and 2
+move_centroids_toward_batch_means!(st, statistics)                # step 3
+revive_underused_clusters_when_due!(st)                           # step 4
+```
+
+A batch too large for memory may be supplied in several
+`assign_batch_and_accumulate_statistics!` calls; pass the statistics of the
+last call to `move_centroids_toward_batch_means!`. The caller loads and shuffles the points.
 
 # Keywords
 - `nepochs`, `batch_law`, `batch_size`, `alpha0`: see [`Recipe`](@ref).
@@ -264,11 +276,12 @@ end
 
 function require_running(st::EmeansState)
     st.progress.phase === :running && return nothing
-    st.progress.phase === :new && throw(ArgumentError("call begin! before training"))
+    st.progress.phase === :new && throw(ArgumentError("call start_training! before training"))
     return throw(ArgumentError("this run is finished; create a new EmeansState"))
 end
 
-function start_epoch!(st::EmeansState{T}) where {T}
+"Zero the totals of the pass; in the last pass, start the sums of the closing mean."
+function reset_totals_for_new_pass!(st::EmeansState{T}) where {T}
     st.progress.epoch_points = 0
     st.progress.splits_before = st.progress.nsplits
     fill!(st.pass_counts, 0)
@@ -279,13 +292,13 @@ function start_epoch!(st::EmeansState{T}) where {T}
 end
 
 """
-    begin!(st::EmeansState, initial_centers)
+    start_training!(st::EmeansState, initial_centers)
 
 Copy the `d×k` initial centroids into `st` and start the run.
 """
-function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
+function start_training!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
     st.progress.phase === :new ||
-        throw(ArgumentError("begin! was already called; create a new EmeansState"))
+        throw(ArgumentError("start_training! was already called; create a new EmeansState"))
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(initial_centers)), " *
@@ -295,21 +308,22 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.spherical && normalize_columns!(st.centers, st.centers)
     st.progress.phase = :running
-    start_epoch!(st)
+    reset_totals_for_new_pass!(st)
     st.progress.start_time = time()
     return st
 end
 
 """
-    accumulate!(st::EmeansState, X) -> BatchStats
+    assign_batch_and_accumulate_statistics!(st::EmeansState, X) -> BatchStats
 
 Assign the columns of `X` to the current centroids and add them to the
-statistics of the current batch. Call [`update!`](@ref) once the batch holds
+statistics of the current batch (steps 1 and 2 of the algorithm). Call
+[`move_centroids_toward_batch_means!`](@ref) once the batch holds
 `st.recipe.batch_size` points (or the remainder of the pass).
 
 The returned `labels` are those of the columns of `X`.
 """
-function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
+function assign_batch_and_accumulate_statistics!(st::EmeansState, X::AbstractMatrix{<:Real})
     require_running(st)
     X = one_based(X)
     size(X, 1) == st.recipe.d ||
@@ -321,16 +335,18 @@ function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
         ),
     )
     labels = Vector{Int}(undef, size(X, 2))
-    accumulate_points!(st, X, axes(X, 2), labels)
+    assign_batch_and_accumulate_statistics!(st, X, axes(X, 2), labels)
     return BatchStats(st.progress.pending, st.progress.batch_objective, labels)
 end
 
 """
-Accumulate the columns `index` of `X`. With `labels_out`, write the label of
+Steps 1 and 2 of the training loop, for the columns `index` of `X`: assign
+each point to its nearest centroid, then add it to the sum and count of that
+cluster and to the statistics the revival needs. With `labels_out`, write the label of
 `X[:, index[i]]` to `labels_out[i]`; with `second_out`, its second-nearest
 centroid (cost-based revival only).
 """
-function accumulate_points!(
+function assign_batch_and_accumulate_statistics!(
         st::EmeansState,
         X::AbstractMatrix,
         index,
@@ -338,10 +354,11 @@ function accumulate_points!(
         second_out::Union{Nothing, AbstractVector} = nothing,
     )
     st.progress.epoch <= length(st.recipe.epoch_rows) ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
+        throw(ArgumentError("all passes are complete; call finish_training!"))
+    require_revival_check_done(st)
     m = length(index)
     expected = logical_batch_size(st)
-    expected > 0 || throw(ArgumentError("the pass is complete; call end_epoch!"))
+    expected > 0 || throw(ArgumentError("the pass is complete; call finish_pass!"))
     st.progress.pending + m <= expected || throw(
         ArgumentError(
             "the batch would hold $(st.progress.pending + m) points, more than the " *
@@ -400,27 +417,32 @@ function accumulate_points!(
 end
 
 """
-    update!(st::EmeansState, stats::BatchStats)
+    move_centroids_toward_batch_means!(st::EmeansState, stats::BatchStats)
 
-Apply the statistics of one complete batch to the centroids, then revive
-unused clusters when a check is due.
+Step 3 of the algorithm: move each centroid toward the mean of the points it
+received in the batch. A centroid with more mass moves less, and the step
+size shrinks as training advances. The batch must be complete.
+
+Call [`revive_underused_clusters_when_due!`](@ref) next.
 """
-function update!(st::EmeansState, stats::BatchStats)
+function move_centroids_toward_batch_means!(st::EmeansState, stats::BatchStats)
     require_running(st)
     stats.n == st.progress.pending ||
         throw(ArgumentError("these statistics are not those of the current batch"))
-    return update!(st)
+    return move_centroids_toward_batch_means!(st)
 end
 
-function update!(st::EmeansState)
+function move_centroids_toward_batch_means!(st::EmeansState)
     expected = logical_batch_size(st)
-    st.progress.pending == expected ||
-        throw(ArgumentError("the batch holds $(st.progress.pending) points, expected $expected"))
-    alpha = scheduled_alpha(st.recipe, st.progress.step)
-    apply_statistics!(st, alpha)
-    if st.revival !== :none && (st.progress.step + 1) % CHECK_UNUSED_EVERY == 0
-        revive_unused!(st)
-    end
+    st.progress.pending == expected || throw(
+        ArgumentError("the batch holds $(st.progress.pending) points, expected $expected")
+    )
+    step_size = scheduled_alpha(st.recipe, st.progress.step)
+    apply_moving_average_update_to_centroids!(st, step_size)
+    # Underused clusters are looked for every `CHECK_UNUSED_EVERY` batches.
+    st.progress.revival_check_due =
+        st.revival !== :none && (st.progress.step + 1) % CHECK_UNUSED_EVERY == 0
+    # The batch is consumed: the next points start a new one.
     st.progress.unit_valid = false
     st.progress.step += 1
     st.progress.epoch_points += expected
@@ -429,26 +451,54 @@ function update!(st::EmeansState)
 end
 
 """
-    step!(st::EmeansState, X) -> labels
+    revive_underused_clusters_when_due!(st::EmeansState) -> Int
 
-Train on one complete batch: `update!(st, accumulate!(st, X))`. Returns the
-labels of the columns of `X`.
+Step 4 of the algorithm, to call after every
+[`move_centroids_toward_batch_means!`](@ref): every few batches, give the
+clusters that are underused a new position, by splitting busy clusters in
+two. Returns the number of clusters revived, 0 when no check was due.
 """
-function step!(st::EmeansState, X::AbstractMatrix{<:Real})
-    stats = accumulate!(st, X)
-    update!(st, stats)
-    return stats.labels
+function revive_underused_clusters_when_due!(st::EmeansState)
+    require_running(st)
+    st.progress.revival_check_due || return 0
+    st.progress.revival_check_due = false
+    revived = revive_underused_clusters_by_splitting!(st)
+    st.progress.unit_valid = false
+    return revived
+end
+
+function require_revival_check_done(st::EmeansState)
+    st.progress.revival_check_due && throw(
+        ArgumentError("call revive_underused_clusters_when_due! after updating the centroids")
+    )
+    return nothing
 end
 
 """
-    end_epoch!(st::EmeansState) -> EpochStats
+    train_on_batch!(st::EmeansState, X) -> labels
+
+Train on one complete batch, the columns of `X`: assign the points and
+accumulate the statistics of each cluster, move the centroids, and revive
+underused clusters when a check is due. Returns the labels of the columns of
+`X`.
+"""
+function train_on_batch!(st::EmeansState, X::AbstractMatrix{<:Real})
+    statistics = assign_batch_and_accumulate_statistics!(st, X)    # steps 1 and 2
+    move_centroids_toward_batch_means!(st, statistics)             # step 3
+    revive_underused_clusters_when_due!(st)                        # step 4
+    return statistics.labels
+end
+
+"""
+    finish_pass!(st::EmeansState) -> EpochStats
 
 Finish a pass once all its points were supplied, and record its statistics.
 """
-function end_epoch!(st::EmeansState)
+function finish_pass!(st::EmeansState)
     require_running(st)
+    require_revival_check_done(st)
     st.progress.epoch <= length(st.recipe.epoch_rows) ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
+        throw(ArgumentError("all passes are complete; call finish_training!"))
     rows = st.recipe.epoch_rows[st.progress.epoch]
     (st.progress.epoch_points == rows && st.progress.pending == 0) || throw(
         ArgumentError(
@@ -465,27 +515,37 @@ function end_epoch!(st::EmeansState)
         st.progress.epoch += 1
     else
         st.progress.epoch += 1
-        start_epoch!(st)
+        reset_totals_for_new_pass!(st)
     end
     return stat
 end
 
 """
-    finalize!(st::EmeansState) -> AbstractMatrix
+    finish_training!(st::EmeansState) -> AbstractMatrix
 
 Finish the run and return the `d×k` centroids. Each centroid that received
 points in the last pass becomes their exact mean; the others keep their
 running position. In spherical mode the result is rescaled to unit norm.
 """
-function finalize!(st::EmeansState{T}) where {T}
+function finish_training!(st::EmeansState{T}) where {T}
     st.progress.phase === :done && return st.centers
     require_running(st)
     st.progress.epoch > length(st.recipe.epoch_rows) ||
-        throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
+        throw(ArgumentError("finish_training! needs every pass finished by finish_pass!"))
+    set_centroids_to_mean_of_last_pass_points!(st)
+    st.spherical && normalize_columns!(st.centers, st.centers)
+    st.progress.phase = :done
+    return st.centers
+end
+
+"""
+The closing step: each centroid that received points in the last pass becomes
+their exact mean, in place of its running average. The others keep their
+position.
+"""
+function set_centroids_to_mean_of_last_pass_points!(st::EmeansState{T}) where {T}
     counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
     sums = something(st.progress.pass_sums)
     st.centers .= ifelse.(counts .> 0, sums ./ max.(counts, one(T)), st.centers)
-    st.spherical && normalize_columns!(st.centers, st.centers)
-    st.progress.phase = :done
     return st.centers
 end

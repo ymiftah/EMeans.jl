@@ -10,16 +10,16 @@ using JLArrays: JLArray
         st = EmeansState(
             2, 3, 6; nepochs = 1, batch_size = 6, alpha0 = 1, spherical = true, chunk_size = 2
         )
-        begin!(st, init)
-        stats = accumulate!(st, points)
+        start_training!(st, init)
+        stats = assign_batch_and_accumulate_statistics!(st, points)
         # A zero centroid scores 0 against every point; ties go to the lowest label.
         @test stats.labels == [1, 2, 2, 3, 1, 1]
         @test st.batch_counts == [3, 2, 1]
         @test st.batch_sums == Float32[0 1.25 -1; 0 sqrt(15) / 4 0]
         @test stats.objective ≈ 7.5 atol = 1.0e-6     # Σ (2 − 2⟨x, c⟩)
-        update!(st, stats)
-        end_epoch!(st)
-        centers = finalize!(st)
+        move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
+        finish_pass!(st)
+        centers = finish_training!(st)
         @test centers[:, 1] == [0, 0]               # a zero mean stays zero
         @test st.stats[1].objective ≈ 7.5 atol = 1.0e-6
         scores = centers' * points
@@ -31,8 +31,8 @@ using JLArrays: JLArray
         # A point opposite to a centroid prefers the zero centroid, as a zero
         # point does; each then costs 2.
         st = EmeansState(2, 2, 2; nepochs = 1, batch_size = 2, alpha0 = 1, spherical = true)
-        begin!(st, Float32[0 1; 0 0])
-        stats = accumulate!(st, Float32[-1 0; 0 0])
+        start_training!(st, Float32[0 1; 0 0])
+        stats = assign_batch_and_accumulate_statistics!(st, Float32[-1 0; 0 0])
         @test (stats.labels, stats.objective) == ([1, 1], 4.0)
     end
 
