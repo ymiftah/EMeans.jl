@@ -35,8 +35,8 @@ function handover_finish!(
         labels::AbstractVector{Int},
         second::AbstractVector{<:Integer},
     ) where {T}
-    h = st.handover
-    st.handover = nothing
+    h = st.progress.handover
+    st.progress.handover = nothing
     (h === nothing || isempty(h.events)) && return (second = 0, searched = 0, twins = 0)
     moved_at = h.moved_at
     ws = st.workspace
@@ -132,7 +132,7 @@ function rebuild_closing_sums!(
     counts = st.pass_counts
     ws = st.workspace
     flagged = findall(rebuild)
-    pass_sums = something(st.pass_sums)
+    pass_sums = something(st.progress.pass_sums)
     pass_sums[:, flagged] = KA.zeros(st.backend, T, size(pass_sums, 1), length(flagged))
     counts[flagged] .= 0
     members = [order[p] for p in 1:rows if rebuild[labels[order[p]]]]

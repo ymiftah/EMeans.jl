@@ -51,7 +51,7 @@ function apply_splits!(
     for s in eachindex(donors)
         spread = 0.0
         if stat !== nothing
-            axis_norm = st.axis_scale * sqrt(sum(abs2, view(stat, :, s)))
+            axis_norm = st.progress.axis_scale * sqrt(sum(abs2, view(stat, :, s)))
             if axis_norm > 0 && mass[s] > 0 && isfinite(axis_norm) && isfinite(mass[s])
                 spread = sqrt(2 * (axis_norm / mass[s]) / π)
             end
@@ -81,12 +81,12 @@ function apply_splits!(
         stats[:, targets] = halved
         cluster_axes[:, targets] = cluster_axes[:, donors]
     end
-    removal, pass_sums = st.removal, st.pass_sums
+    removal, pass_sums = st.removal, st.progress.pass_sums
     if removal !== nothing
         halved = removal[donors] ./ T(2)
         removal[donors] = halved
         removal[targets] = halved
-        handover = st.handover
+        handover = st.progress.handover
         if handover !== nothing
             # Last pass of `emeans`: the labels are repaired at its end.
             for (l, j) in zip(donors, targets)
@@ -101,7 +101,7 @@ function apply_splits!(
             st.pass_counts[both] .= 0
         end
     end
-    st.nsplits += length(donors)
+    st.progress.nsplits += length(donors)
     return length(donors)
 end
 
@@ -150,7 +150,7 @@ function revive_unused!(st::EmeansState)
     usage = host_array(st.usage)
     removal, stats = st.removal, st.axis_stats
     donors, targets = if removal !== nothing && stats !== nothing
-        norms = st.axis_scale .* sqrt.(column_norms64(stats))
+        norms = st.progress.axis_scale .* sqrt.(column_norms64(stats))
         choose_cost_splits(Float64.(host_array(removal)), usage, norms)
     else
         choose_mass_splits(usage, st.unused_threshold, st.rng)

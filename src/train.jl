@@ -146,13 +146,13 @@ function train!(
         subset === nothing || (order = subset[order])
         last_pass = epoch == length(recipe.epoch_rows)
         capture = capture_assignments && last_pass
-        handover && last_pass && (st.handover = Handover(k))
+        handover && last_pass && (st.progress.handover = Handover(k))
         for first in 1:(recipe.batch_size):rows
             index = view(order, first:min(first + recipe.batch_size - 1, rows))
             if capture && assignments !== nothing && labels !== nothing
                 accumulate_points!(st, X, index, labels, second)
                 scatter_labels!(assignments, index, labels)
-                record = st.handover
+                record = st.progress.handover
                 if record !== nothing && second_labels !== nothing && second !== nothing
                     scatter_labels!(second_labels, index, second)
                     record.done += length(index)
@@ -178,7 +178,7 @@ function train!(
         [s.objective for s in st.stats],
         st.stats,
         recipe,
-        st.nsplits,
+        st.progress.nsplits,
         spherical,
         handover_stats,
     )

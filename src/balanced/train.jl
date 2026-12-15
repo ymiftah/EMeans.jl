@@ -270,8 +270,8 @@ function train!(
         [s.objective for s in st.stats],
         st.stats,
         recipe,
-        st.nsplits,
-        st.ninplace,
+        st.progress.nsplits,
+        st.progress.ninplace,
         st.cap_stats,
     )
     display === :none || print_summary(result)

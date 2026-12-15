@@ -113,7 +113,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         )
         bad = Float32[0 10 0 NaN32; 0 10 0 0]
         @test_throws ArgumentError accumulate!(st, bad)
-        @test st.pending == 0
+        @test st.progress.pending == 0
         @test iszero(st.batch_sums) && iszero(st.batch_counts)
         @test st.batch_removal === nothing || iszero(st.batch_removal)
         # A subsequent valid batch sees no leaked sums from chunk 1 of `bad`.
@@ -130,7 +130,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         for value in 0:4
             step!(st, line(value))
         end
-        @test st.nsplits == 1                       # at the fifth update
+        @test st.progress.nsplits == 1                       # at the fifth update
         revived = st.centers[2]
         @test revived != 100
         stat = end_epoch!(st)
@@ -189,7 +189,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         apply_splits!(st, [2], [1])
         @test st.centers[2:3, 1] == st.centers[2:3, 2]
         @test st.centers[1, 1] == nextfloat(st.centers[1, 2])
-        @test st.nsplits == 2
+        @test st.progress.nsplits == 2
     end
 
     @testset "cost-based revival" begin
@@ -225,7 +225,7 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         begin!(st, X[:, 1:5])
         expected = zeros(5)
         for batch in (X[:, 1:50], X[:, 51:100])
-            alpha = scheduled_alpha(st.recipe, st.step)
+            alpha = scheduled_alpha(st.recipe, st.progress.step)
             distances = sort(all_distances(st.centers, batch); dims = 1)
             labels, _ = assign(st.centers, batch)
             margins = [
@@ -245,11 +245,11 @@ using EMeans: choose_mass_splits, choose_cost_splits, apply_splits!, INIT_USAGE
         begin!(st, [0.0 5.0 9.0; 0.0 5.0 9.0])
         st.usage .= [8.0, 4.0, 1.0]
         st.removal .= [6.0, 3.0, 0.0]
-        st.pass_sums .= 1
+        st.progress.pass_sums .= 1
         st.pass_counts .= [5.0, 6.0, 7.0]
         apply_splits!(st, [1], [3])
         @test st.removal == [3.0, 3.0, 3.0]
         @test st.pass_counts == [0.0, 6.0, 0.0]
-        @test st.pass_sums == [0.0 1.0 0.0; 0.0 1.0 0.0]
+        @test st.progress.pass_sums == [0.0 1.0 0.0; 0.0 1.0 0.0]
     end
 end

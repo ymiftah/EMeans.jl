@@ -186,7 +186,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         @test same_labels
         @test finalize!(st) isa DeviceArray{Float32}
         @test Array(finalize!(st)) ≈ finalize!(host) rtol = 1.0e-4
-        @test st.nsplits == host.nsplits
+        @test st.progress.nsplits == host.progress.nsplits
     end
 
     @testset "accumulate against the host, axes=$axes removal=$removal" for (

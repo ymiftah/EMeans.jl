@@ -32,6 +32,37 @@ struct BatchStats{L <: Union{Nothing, Vector{Int}}}
 end
 
 """
+The part of an [`EmeansState`](@ref) that is reassigned as a run advances:
+counters, running totals and the records of the last pass. Everything else in
+the state is bound once; its arrays are updated in place.
+"""
+mutable struct EmeansProgress{M}
+    phase::Symbol                        # :new, :running or :done
+    step::Int
+    epoch::Int                           # 1-based; length + 1 when all are done
+    epoch_points::Int
+    start_time::Float64
+    # The batch being accumulated.
+    pending::Int
+    batch_objective::Float64
+    # Totals of the current pass.
+    objective::Float64
+    pass_sums::Union{Nothing, M}         # last pass only, for the closing mean
+    # Revivals.
+    nsplits::Int
+    splits_before::Int
+    axis_scale::Float64                  # the accumulator U is axis_scale * axis_stats
+    # Set by `emeans` for the last pass, when it repairs labels after revivals.
+    handover::Union{Nothing, Handover}
+    # Spherical mode: whether `unit_centers` matches `centers`.
+    unit_valid::Bool
+    # The only constructor: a run that has not begun.
+    function EmeansProgress{M}() where {M}
+        return new{M}(:new, 0, 1, 0, 0.0, 0, 0.0, 0.0, nothing, 0, 0, 1.0, nothing, false)
+    end
+end
+
+"""
     EmeansState(d, k, n; kwargs...)
 
 State of one e-means run over `n` points of dimension `d` and `k` clusters,
@@ -68,7 +99,7 @@ the last call to `update!`. The caller loads and shuffles the points.
   the threaded host code. For testing.
 - `rng`: random number generator for revivals.
 """
-mutable struct EmeansState{
+struct EmeansState{
         T <: AbstractFloat,
         A <: AbstractFloat,
         R <: AbstractRNG,
@@ -82,49 +113,35 @@ mutable struct EmeansState{
         RM <: Union{Nothing, V},
         UC <: Union{Nothing, M},
     }
-    const recipe::Recipe
-    const revival::Symbol                # :cost, :mass or :none
-    const unused_threshold::Float64      # mass rule only
-    const rng::R
-    const backend::B                     # where the arrays below live
+    recipe::Recipe
+    revival::Symbol                # :cost, :mass or :none
+    unused_threshold::Float64      # mass rule only
+    rng::R
+    backend::B                     # where the arrays below live
     # Model: positions c_j and masses N_j.
-    const centers::M
-    const usage::V
-    # Long-axis statistics: the accumulator U is axis_scale * axis_stats.
+    centers::M
+    usage::V
+    # Long-axis statistics: the accumulator U is progress.axis_scale * axis_stats.
     # Present (type `M`) unless revival is off, then all three are `nothing`.
-    const axis_stats::AX
-    const cluster_axes::AX
-    const batch_axis::AX
-    axis_scale::Float64
+    axis_stats::AX
+    cluster_axes::AX
+    batch_axis::AX
     # Removal costs R (cost-based revival only) and their batch sums.
-    const removal::RM
-    const batch_removal::RM
+    removal::RM
+    batch_removal::RM
     # Statistics of the batch being accumulated (Float64 for very large batches).
-    const batch_sums::MA
-    const batch_counts::VA
-    const center_norms::V
-    batch_objective::Float64
-    pending::Int
+    batch_sums::MA
+    batch_counts::VA
+    center_norms::V
     # Totals of the current pass. The counts live on the host.
-    const pass_counts::Vector{Float64}
-    pass_sums::Union{Nothing, M}          # last pass only, for the closing mean
-    objective::Float64
-    # Progress.
-    phase::Symbol                        # :new, :running or :done
-    step::Int
-    epoch::Int                           # 1-based; length + 1 when all are done
-    epoch_points::Int
-    nsplits::Int
-    splits_before::Int
-    start_time::Float64
-    const stats::Vector{EpochStats}
-    const workspace::W
-    # Set by `emeans` for the last pass, when it repairs labels after revivals.
-    handover::Union{Nothing, Handover}
+    pass_counts::Vector{Float64}
+    stats::Vector{EpochStats}
+    workspace::W
     # Spherical mode: unit directions of the centroids, refreshed on demand.
-    const spherical::Bool
-    const unit_centers::UC
-    unit_valid::Bool
+    spherical::Bool
+    unit_centers::UC
+    # Counters and totals: the only part that is reassigned.
+    progress::EmeansProgress{M}
 end
 
 function EmeansState(
@@ -186,30 +203,17 @@ function EmeansState(
         track ? zeros_like(T, d, k) : nothing,
         cluster_axes,
         track ? zeros_like(T, d, k) : nothing,
-        1.0,
         removal,
         cost ? zeros_like(T, k) : nothing,
         batch_sums,
         batch_counts,
         zeros_like(T, k),
-        0.0,
-        0,
         zeros(Float64, k),
-        nothing,
-        0.0,
-        :new,
-        0,
-        1,
-        0,
-        0,
-        0,
-        0.0,
         EpochStats[],
         workspace,
-        nothing,
         spherical,
         unit_centers,
-        false,
+        EmeansProgress{typeof(centers)}(),
     )
 end
 
@@ -248,28 +252,28 @@ Base.eltype(::EmeansState{T}) where {T} = T
 
 function Base.show(io::IO, st::EmeansState{T}) where {T}
     r = st.recipe
-    return print(io, "EmeansState{$T}(d=$(r.d), k=$(r.k), n=$(r.n), phase=:$(st.phase))")
+    return print(io, "EmeansState{$T}(d=$(r.d), k=$(r.k), n=$(r.n), phase=:$(st.progress.phase))")
 end
 
-is_last_epoch(st::EmeansState) = st.epoch == length(st.recipe.epoch_rows)
+is_last_epoch(st::EmeansState) = st.progress.epoch == length(st.recipe.epoch_rows)
 
 "Points the next update expects: the batch size, or what is left of the pass."
 function logical_batch_size(st::EmeansState)
-    return min(st.recipe.batch_size, st.recipe.epoch_rows[st.epoch] - st.epoch_points)
+    return min(st.recipe.batch_size, st.recipe.epoch_rows[st.progress.epoch] - st.progress.epoch_points)
 end
 
 function require_running(st::EmeansState)
-    st.phase === :running && return nothing
-    st.phase === :new && throw(ArgumentError("call begin! before training"))
+    st.progress.phase === :running && return nothing
+    st.progress.phase === :new && throw(ArgumentError("call begin! before training"))
     return throw(ArgumentError("this run is finished; create a new EmeansState"))
 end
 
 function start_epoch!(st::EmeansState{T}) where {T}
-    st.epoch_points = 0
-    st.splits_before = st.nsplits
+    st.progress.epoch_points = 0
+    st.progress.splits_before = st.progress.nsplits
     fill!(st.pass_counts, 0)
-    st.objective = 0.0
-    st.pass_sums =
+    st.progress.objective = 0.0
+    st.progress.pass_sums =
         is_last_epoch(st) ? KA.zeros(st.backend, T, size(st.centers)...) : nothing
     return nothing
 end
@@ -280,7 +284,7 @@ end
 Copy the `d×k` initial centroids into `st` and start the run.
 """
 function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
-    st.phase === :new ||
+    st.progress.phase === :new ||
         throw(ArgumentError("begin! was already called; create a new EmeansState"))
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
@@ -290,9 +294,9 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.spherical && normalize_columns!(st.centers, st.centers)
-    st.phase = :running
+    st.progress.phase = :running
     start_epoch!(st)
-    st.start_time = time()
+    st.progress.start_time = time()
     return st
 end
 
@@ -318,7 +322,7 @@ function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
     )
     labels = Vector{Int}(undef, size(X, 2))
     accumulate_points!(st, X, axes(X, 2), labels)
-    return BatchStats(st.pending, st.batch_objective, labels)
+    return BatchStats(st.progress.pending, st.progress.batch_objective, labels)
 end
 
 """
@@ -333,22 +337,22 @@ function accumulate_points!(
         labels_out::Union{Nothing, AbstractVector},
         second_out::Union{Nothing, AbstractVector} = nothing,
     )
-    st.epoch <= length(st.recipe.epoch_rows) ||
+    st.progress.epoch <= length(st.recipe.epoch_rows) ||
         throw(ArgumentError("all passes are complete; call finalize!"))
     m = length(index)
     expected = logical_batch_size(st)
     expected > 0 || throw(ArgumentError("the pass is complete; call end_epoch!"))
-    st.pending + m <= expected || throw(
+    st.progress.pending + m <= expected || throw(
         ArgumentError(
-            "the batch would hold $(st.pending + m) points, more than the " *
+            "the batch would hold $(st.progress.pending + m) points, more than the " *
                 "$expected expected",
         ),
     )
-    if st.pending == 0
+    if st.progress.pending == 0
         if st.workspace isa KernelWorkspace
             fill!(st.workspace.host_batch_counts, 0)
         end
-        st.batch_objective = 0.0
+        st.progress.batch_objective = 0.0
         # Spherical scores are −2⟨x, c⟩: no centroid norm.
         st.spherical || column_norms!(st.center_norms, st.centers)
     end
@@ -362,7 +366,7 @@ function accumulate_points!(
             load_points!(ws, X, index, first, len)
             assign_block!(ws, len, centers, st.center_norms; second = cost, raw = st.spherical)
             # In spherical mode the objective is Σ (2 − 2⟨x, c⟩).
-            st.batch_objective +=
+            st.progress.batch_objective +=
                 block_objective(ws, len) + (st.spherical ? 2.0 * len : 0.0)
             labels_out === nothing || copyto!(labels_out, first, labels_host(ws), 1, len)
             second_out === nothing || copyto!(second_out, first, ws.second_labels, 1, len)
@@ -381,17 +385,17 @@ function accumulate_points!(
         # A later chunk threw after earlier chunks already wrote to the batch
         # buffers; reset them if this call started a fresh batch so partial
         # sums never leak into a subsequent batch.
-        if st.pending == 0
+        if st.progress.pending == 0
             fill!(st.batch_sums, 0)
             fill!(st.batch_counts, 0)
             ws isa KernelWorkspace && fill!(ws.host_batch_counts, 0)
             st.batch_axis === nothing || fill!(st.batch_axis, 0)
             st.batch_removal === nothing || fill!(st.batch_removal, 0)
-            st.batch_objective = 0.0
+            st.progress.batch_objective = 0.0
         end
         rethrow()
     end
-    st.pending += m
+    st.progress.pending += m
     return nothing
 end
 
@@ -403,24 +407,24 @@ unused clusters when a check is due.
 """
 function update!(st::EmeansState, stats::BatchStats)
     require_running(st)
-    stats.n == st.pending ||
+    stats.n == st.progress.pending ||
         throw(ArgumentError("these statistics are not those of the current batch"))
     return update!(st)
 end
 
 function update!(st::EmeansState)
     expected = logical_batch_size(st)
-    st.pending == expected ||
-        throw(ArgumentError("the batch holds $(st.pending) points, expected $expected"))
-    alpha = scheduled_alpha(st.recipe, st.step)
+    st.progress.pending == expected ||
+        throw(ArgumentError("the batch holds $(st.progress.pending) points, expected $expected"))
+    alpha = scheduled_alpha(st.recipe, st.progress.step)
     apply_statistics!(st, alpha)
-    if st.revival !== :none && (st.step + 1) % CHECK_UNUSED_EVERY == 0
+    if st.revival !== :none && (st.progress.step + 1) % CHECK_UNUSED_EVERY == 0
         revive_unused!(st)
     end
-    st.unit_valid = false
-    st.step += 1
-    st.epoch_points += expected
-    st.pending = 0
+    st.progress.unit_valid = false
+    st.progress.step += 1
+    st.progress.epoch_points += expected
+    st.progress.pending = 0
     return st
 end
 
@@ -443,24 +447,24 @@ Finish a pass once all its points were supplied, and record its statistics.
 """
 function end_epoch!(st::EmeansState)
     require_running(st)
-    st.epoch <= length(st.recipe.epoch_rows) ||
+    st.progress.epoch <= length(st.recipe.epoch_rows) ||
         throw(ArgumentError("all passes are complete; call finalize!"))
-    rows = st.recipe.epoch_rows[st.epoch]
-    (st.epoch_points == rows && st.pending == 0) || throw(
+    rows = st.recipe.epoch_rows[st.progress.epoch]
+    (st.progress.epoch_points == rows && st.progress.pending == 0) || throw(
         ArgumentError(
-            "the pass received $(st.epoch_points + st.pending) updated or " *
+            "the pass received $(st.progress.epoch_points + st.progress.pending) updated or " *
                 "pending points, expected $rows updated",
         ),
     )
     imbalance = st.recipe.k * sum(abs2, st.pass_counts) / (Float64(rows)^2)
     stat = EpochStats(
-        st.objective, time() - st.start_time, imbalance, st.nsplits - st.splits_before
+        st.progress.objective, time() - st.progress.start_time, imbalance, st.progress.nsplits - st.progress.splits_before
     )
     push!(st.stats, stat)
     if is_last_epoch(st)
-        st.epoch += 1
+        st.progress.epoch += 1
     else
-        st.epoch += 1
+        st.progress.epoch += 1
         start_epoch!(st)
     end
     return stat
@@ -474,14 +478,14 @@ points in the last pass becomes their exact mean; the others keep their
 running position. In spherical mode the result is rescaled to unit norm.
 """
 function finalize!(st::EmeansState{T}) where {T}
-    st.phase === :done && return st.centers
+    st.progress.phase === :done && return st.centers
     require_running(st)
-    st.epoch > length(st.recipe.epoch_rows) ||
+    st.progress.epoch > length(st.recipe.epoch_rows) ||
         throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
     counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
-    sums = something(st.pass_sums)
+    sums = something(st.progress.pass_sums)
     st.centers .= ifelse.(counts .> 0, sums ./ max.(counts, one(T)), st.centers)
     st.spherical && normalize_columns!(st.centers, st.centers)
-    st.phase = :done
+    st.progress.phase = :done
     return st.centers
 end

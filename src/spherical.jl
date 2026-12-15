@@ -25,9 +25,9 @@ mode their unit directions, cached until the model next changes.
 function readout(st::EmeansState)
     unit = st.unit_centers
     unit === nothing && return st.centers
-    if !st.unit_valid
+    if !st.progress.unit_valid
         normalize_columns!(unit, st.centers)
-        st.unit_valid = true
+        st.progress.unit_valid = true
     end
     return unit
 end

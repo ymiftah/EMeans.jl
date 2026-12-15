@@ -296,7 +296,7 @@ end
         # Live biases 1 and 2: the reference is 1. Cluster 2 is below it and
         # is revived in place; cluster 4 takes a split of cluster 1.
         @test EMeans.revive!(st) == 2
-        @test (st.ninplace, st.nsplits) == (1, 1)
+        @test (st.progress.ninplace, st.progress.nsplits) == (1, 1)
         @test Array(st.usage) ≈ Float32[4, (8 + 0.001f0 + 4 + 0.002f0) / 4, 4, 4]
         @test (st.bias, st.lam, st.mu) ==
             (Float32[1, 1, 2, 1], Float32[0, 0, 0, 0], Float32[1, 1, 2, 1])
@@ -436,7 +436,7 @@ end
             order = randperm(shuffle, n)
             for s in 1:(recipe.steps_per_pass)
                 left_over = st.cap_stats.left_over
-                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.step)[2])
+                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.progress.step)[2])
                 labels = step!(st, X[:, order[((s - 1) * batch + 1):(s * batch)]])
                 # Unless a batch is reported as left over, the cap holds.
                 capped &=
