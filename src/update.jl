@@ -1,7 +1,7 @@
 # The EMA update of Algorithm 1, line 8 (Equation 2).
 
 """
-    move_centroids_toward_batch_means!(st, alpha)
+    apply_moving_average_update_to_centroids!(st, alpha)
 
 Apply the batch statistics with step `alpha`. With batch count `n_j` and sum
 `s_j`, masses `N_j` and positions `c_j` become, with `γ = 1 − alpha`:
@@ -14,7 +14,7 @@ This is the sum-and-count EMA written on `c_j = S_j / N_j`. With
 `alpha == 1` the previous mass of a touched cluster is ignored, and its
 position is exactly the batch mean.
 """
-function move_centroids_toward_batch_means!(st::EmeansState{T}, alpha::Float64) where {T}
+function apply_moving_average_update_to_centroids!(st::EmeansState{T}, alpha::Float64) where {T}
     decay = 1.0 - alpha
     st.progress.objective += st.progress.batch_objective
     st.axis_stats === nothing || update_axes!(st, alpha, decay)

@@ -148,7 +148,7 @@ function train!(
     display === :none || print_header(recipe)
 
     # centers ← k initial points; every centroid starts with a small mass.
-    begin!(st, initial)
+    start_training!(st, initial)
 
     # Where the labels of the last pass are kept, when the caller wants them.
     # Label 0 marks a point that the last pass did not visit.
@@ -196,13 +196,15 @@ function train!(
 
             # 3. Move each centroid toward the mean of its points in the
             #    batch; a centroid with more mass moves less.
+            move_centroids_toward_batch_means!(st)
+
             # 4. Every few steps, revive the underused clusters by splitting
             #    busy ones in two.
-            update!(st)
+            revive_underused_clusters_when_due!(st)
         end
 
         # Record the objective and the balance of the pass, and reset its totals.
-        statistics_of_pass = end_epoch!(st)
+        statistics_of_pass = finish_pass!(st)
         display === :iter && print_epoch(recipe, pass, statistics_of_pass)
     end
 
@@ -223,7 +225,7 @@ function train!(
     end
 
     # centers ← mean of the points each centroid received in the last pass.
-    centers = finalize!(st)
+    centers = finish_training!(st)
 
     result = EmeansResult(
         centers,

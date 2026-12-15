@@ -88,20 +88,20 @@ d, k, n = 8, 20, 4_000
 Y = randn(MersenneTwister(2), Float32, d, n)
 
 st = EmeansState(d, k, n; nepochs=3, rng=MersenneTwister(3))
-EMeans.begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
+start_training!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
 
 shuffler = MersenneTwister(5)
 for rows in st.recipe.epoch_rows
     order = randperm(shuffler, n)[1:rows]
     for first in 1:st.recipe.batch_size:rows
         idx = order[first:min(first + st.recipe.batch_size - 1, rows)]
-        EMeans.step!(st, Y[:, idx])
+        train_on_batch!(st, Y[:, idx])
     end
-    EMeans.end_epoch!(st)
+    finish_pass!(st)
 end
-centers = EMeans.finalize!(st)
+centers = finish_training!(st)
 size(centers)
 ```
 
-- If a single batch is too large for memory, call [`EMeans.accumulate!`](@ref) on sub-batches and then [`EMeans.update!`](@ref) once with the last returned [`BatchStats`](@ref).
+- If a single batch is too large for memory, call [`assign_batch_and_accumulate_statistics!`](@ref) on sub-batches, then [`move_centroids_toward_batch_means!`](@ref) once with the last returned [`BatchStats`](@ref), then [`revive_underused_clusters_when_due!`](@ref).
 - For [`BalancedEmeansState`](@ref), every batch must have exactly `st.recipe.batch_size` points (`st.recipe.steps_per_pass` batches per pass; remainder points are skipped).

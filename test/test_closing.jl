@@ -8,7 +8,7 @@ using EMeans: Handover, repair_labels_of_clusters_revived_in_last_pass!
 function closing_state(centers::Vector{Float64}, n::Integer)
     k = length(centers)
     st = EmeansState(1, k, n; nepochs = 1, batch_size = n, eltype = Float64)
-    begin!(st, reshape(centers, 1, k))
+    start_training!(st, reshape(centers, 1, k))
     st.progress.epoch = 2                      # the single pass is finished
     return st
 end
@@ -46,7 +46,7 @@ end
         @test [labels[order[p]] for p in 1:9] == now
         @test st.progress.handover === nothing
         @test st.pass_counts == [count(==(j), now) for j in 1:4]
-        @test vec(finalize!(st)) ≈ [mean(xs[now .== j]) for j in 1:4]
+        @test vec(finish_training!(st)) ≈ [mean(xs[now .== j]) for j in 1:4]
     end
 
     @testset "a new centroid that moved again takes no twin" begin
