@@ -246,7 +246,7 @@ function require_running(st::BalancedEmeansState)
     return throw(ArgumentError("this run is finished; create a new BalancedEmeansState"))
 end
 
-function start_epoch!(st::BalancedEmeansState)
+function reset_totals_for_new_pass!(st::BalancedEmeansState)
     st.progress.epoch_points = 0
     st.progress.splits_before = st.progress.nsplits
     st.progress.inplace_before = st.progress.ninplace
@@ -271,7 +271,7 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.progress.phase = :running
-    start_epoch!(st)
+    reset_totals_for_new_pass!(st)
     st.progress.start_time = time()
     return st
 end
@@ -583,7 +583,7 @@ function end_epoch!(st::BalancedEmeansState)
     )
     push!(st.stats, stat)
     st.progress.epoch += 1
-    st.progress.epoch <= recipe.nepochs && start_epoch!(st)
+    st.progress.epoch <= recipe.nepochs && reset_totals_for_new_pass!(st)
     return stat
 end
 

@@ -268,7 +268,8 @@ function require_running(st::EmeansState)
     return throw(ArgumentError("this run is finished; create a new EmeansState"))
 end
 
-function start_epoch!(st::EmeansState{T}) where {T}
+"Zero the totals of the pass; in the last pass, start the sums of the closing mean."
+function reset_totals_for_new_pass!(st::EmeansState{T}) where {T}
     st.progress.epoch_points = 0
     st.progress.splits_before = st.progress.nsplits
     fill!(st.pass_counts, 0)
@@ -295,7 +296,7 @@ function begin!(st::EmeansState, initial_centers::AbstractMatrix{<:Real})
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
     st.spherical && normalize_columns!(st.centers, st.centers)
     st.progress.phase = :running
-    start_epoch!(st)
+    reset_totals_for_new_pass!(st)
     st.progress.start_time = time()
     return st
 end
@@ -321,16 +322,18 @@ function Base.accumulate!(st::EmeansState, X::AbstractMatrix{<:Real})
         ),
     )
     labels = Vector{Int}(undef, size(X, 2))
-    accumulate_points!(st, X, axes(X, 2), labels)
+    assign_batch_and_accumulate_statistics!(st, X, axes(X, 2), labels)
     return BatchStats(st.progress.pending, st.progress.batch_objective, labels)
 end
 
 """
-Accumulate the columns `index` of `X`. With `labels_out`, write the label of
+Steps 1 and 2 of the training loop, for the columns `index` of `X`: assign
+each point to its nearest centroid, then add it to the sum and count of that
+cluster and to the statistics the revival needs. With `labels_out`, write the label of
 `X[:, index[i]]` to `labels_out[i]`; with `second_out`, its second-nearest
 centroid (cost-based revival only).
 """
-function accumulate_points!(
+function assign_batch_and_accumulate_statistics!(
         st::EmeansState,
         X::AbstractMatrix,
         index,
@@ -416,11 +419,15 @@ function update!(st::EmeansState)
     expected = logical_batch_size(st)
     st.progress.pending == expected ||
         throw(ArgumentError("the batch holds $(st.progress.pending) points, expected $expected"))
-    alpha = scheduled_alpha(st.recipe, st.progress.step)
-    apply_statistics!(st, alpha)
+    # Step 3 of the training loop: move each centroid toward the mean of its
+    # points in the batch. The step size shrinks as training advances.
+    step_size = scheduled_alpha(st.recipe, st.progress.step)
+    move_centroids_toward_batch_means!(st, step_size)
+    # Step 4: every `CHECK_UNUSED_EVERY` batches, revive the underused clusters.
     if st.revival !== :none && (st.progress.step + 1) % CHECK_UNUSED_EVERY == 0
-        revive_unused!(st)
+        revive_underused_clusters_by_splitting!(st)
     end
+    # The batch is consumed: the next call to `accumulate!` starts a new one.
     st.progress.unit_valid = false
     st.progress.step += 1
     st.progress.epoch_points += expected
@@ -465,7 +472,7 @@ function end_epoch!(st::EmeansState)
         st.progress.epoch += 1
     else
         st.progress.epoch += 1
-        start_epoch!(st)
+        reset_totals_for_new_pass!(st)
     end
     return stat
 end
@@ -482,10 +489,20 @@ function finalize!(st::EmeansState{T}) where {T}
     require_running(st)
     st.progress.epoch > length(st.recipe.epoch_rows) ||
         throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
+    set_centroids_to_mean_of_last_pass_points!(st)
+    st.spherical && normalize_columns!(st.centers, st.centers)
+    st.progress.phase = :done
+    return st.centers
+end
+
+"""
+The closing step: each centroid that received points in the last pass becomes
+their exact mean, in place of its running average. The others keep their
+position.
+"""
+function set_centroids_to_mean_of_last_pass_points!(st::EmeansState{T}) where {T}
     counts = reshape(to_backend(st.backend, T.(st.pass_counts)), 1, :)
     sums = something(st.progress.pass_sums)
     st.centers .= ifelse.(counts .> 0, sums ./ max.(counts, one(T)), st.centers)
-    st.spherical && normalize_columns!(st.centers, st.centers)
-    st.progress.phase = :done
     return st.centers
 end

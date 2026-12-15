@@ -245,7 +245,7 @@ function train!(
         for first in 1:batch:rows
             index = view(order, first:(first + batch - 1))
             codes = train_batch!(st, X, index)
-            capture && assignments !== nothing && scatter_labels!(assignments, index, codes)
+            capture && assignments !== nothing && write_batch_labels_at_point_positions!(assignments, index, codes)
         end
         stat = end_epoch!(st)
         display === :iter && print_epoch(recipe, epoch, stat)

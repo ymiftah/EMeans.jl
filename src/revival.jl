@@ -146,7 +146,7 @@ column_norms64(A::Matrix) = [sum(x -> abs2(Float64(x)), col) for col in eachcol(
 column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims = 1))))
 
 "Revive the unused clusters of `st`; returns the number of splits."
-function revive_unused!(st::EmeansState)
+function revive_underused_clusters_by_splitting!(st::EmeansState)
     usage = host_array(st.usage)
     removal, stats = st.removal, st.axis_stats
     donors, targets = if removal !== nothing && stats !== nothing

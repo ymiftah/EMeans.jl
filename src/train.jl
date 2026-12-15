@@ -118,8 +118,19 @@ function emeans(
     )
 end
 
-# The training loop, behind a function barrier: it is compiled for the concrete
-# type of the state, which `emeans` cannot infer from its keywords.
+# The training loop, written to be read from top to bottom. In outline:
+#
+#     centers ← k initial points
+#     for each pass over the data, in a fresh random order:
+#         for each mini-batch:
+#             1. assign every point to its nearest centroid
+#             2. accumulate the statistics of each cluster
+#             3. move each centroid toward the mean of its points
+#             4. every few steps, revive the clusters that are underused
+#     centers ← mean of the points each centroid received in the last pass
+#
+# It sits behind a function barrier: it is compiled for the concrete type of
+# the state, which `emeans` cannot infer from its keywords.
 function train!(
         st::EmeansState,
         X::AbstractMatrix{<:Real},
@@ -130,68 +141,123 @@ function train!(
         closing_handover::Bool,
         display::Symbol,
     )
-    n = size(X, 2)
-    begin!(st, initial)
     recipe = st.recipe
-    k, trained, spherical = recipe.k, recipe.n, st.spherical
+    k, batch_size = recipe.k, recipe.batch_size
+    number_of_points, number_of_trained_points = size(X, 2), recipe.n
+    number_of_passes = length(recipe.epoch_rows)
     display === :none || print_header(recipe)
-    assignments = capture_assignments ? zeros(Int, n) : nothing
-    labels = capture_assignments ? Vector{Int}(undef, recipe.batch_size) : nothing
-    handover = capture_assignments && closing_handover && st.revival === :cost
-    second_labels = handover ? zeros(Int32, n) : nothing
-    second = handover ? Vector{Int}(undef, recipe.batch_size) : nothing
-    order = Int[]
-    for (epoch, rows) in enumerate(recipe.epoch_rows)
-        order = Random.randperm(rng, trained)
-        subset === nothing || (order = subset[order])
-        last_pass = epoch == length(recipe.epoch_rows)
-        capture = capture_assignments && last_pass
-        handover && last_pass && (st.progress.handover = Handover(k))
-        for first in 1:(recipe.batch_size):rows
-            index = view(order, first:min(first + recipe.batch_size - 1, rows))
-            if capture && assignments !== nothing && labels !== nothing
-                accumulate_points!(st, X, index, labels, second)
-                scatter_labels!(assignments, index, labels)
-                record = st.progress.handover
-                if record !== nothing && second_labels !== nothing && second !== nothing
-                    scatter_labels!(second_labels, index, second)
-                    record.done += length(index)
+
+    # centers ← k initial points; every centroid starts with a small mass.
+    begin!(st, initial)
+
+    # Where the labels of the last pass are kept, when the caller wants them.
+    # Label 0 marks a point that the last pass did not visit.
+    labels_of_all_points = capture_assignments ? zeros(Int, number_of_points) : nothing
+    labels_of_batch = capture_assignments ? Vector{Int}(undef, batch_size) : nothing
+    # A cost-based revival in the last pass leaves some labels out of date.
+    # To repair them at the end, the runner-up centroid of each point is kept.
+    repair_labels = capture_assignments && closing_handover && st.revival === :cost
+    runner_up_of_all_points = repair_labels ? zeros(Int32, number_of_points) : nothing
+    runner_up_of_batch = repair_labels ? Vector{Int}(undef, batch_size) : nothing
+
+    visiting_order = Int[]
+    for (pass, points_in_pass) in enumerate(recipe.epoch_rows)
+        # A fresh random order of the points for this pass.
+        visiting_order = shuffled_visiting_order(rng, number_of_trained_points, subset)
+        is_last_pass = pass == number_of_passes
+        record_labels = capture_assignments && is_last_pass
+        repair_labels && is_last_pass && (st.progress.handover = Handover(k))
+
+        for batch_start in 1:batch_size:points_in_pass
+            batch_stop = min(batch_start + batch_size - 1, points_in_pass)
+            batch_columns = view(visiting_order, batch_start:batch_stop)
+
+            # 1. Assign every point of the batch to its nearest centroid.
+            # 2. Accumulate, for each cluster, the sum and the count of its
+            #    points, and the statistics the revival needs.
+            if record_labels && labels_of_all_points !== nothing && labels_of_batch !== nothing
+                assign_batch_and_accumulate_statistics!(
+                    st, X, batch_columns, labels_of_batch, runner_up_of_batch
+                )
+                write_batch_labels_at_point_positions!(
+                    labels_of_all_points, batch_columns, labels_of_batch
+                )
+                revivals_of_last_pass = st.progress.handover
+                if revivals_of_last_pass !== nothing &&
+                        runner_up_of_all_points !== nothing && runner_up_of_batch !== nothing
+                    write_batch_labels_at_point_positions!(
+                        runner_up_of_all_points, batch_columns, runner_up_of_batch
+                    )
+                    revivals_of_last_pass.done += length(batch_columns)
                 end
             else
-                accumulate_points!(st, X, index, nothing)
+                assign_batch_and_accumulate_statistics!(st, X, batch_columns, nothing)
             end
+
+            # 3. Move each centroid toward the mean of its points in the
+            #    batch; a centroid with more mass moves less.
+            # 4. Every few steps, revive the underused clusters by splitting
+            #    busy ones in two.
             update!(st)
         end
-        stat = end_epoch!(st)
-        display === :iter && print_epoch(recipe, epoch, stat)
+
+        # Record the objective and the balance of the pass, and reset its totals.
+        statistics_of_pass = end_epoch!(st)
+        display === :iter && print_epoch(recipe, pass, statistics_of_pass)
     end
-    handover_stats = if assignments !== nothing && second_labels !== nothing
-        handover_finish!(st, X, order, last(recipe.epoch_rows), assignments, second_labels)
+
+    # Bring the labels of the last pass up to date with the revivals that
+    # happened during it, so that each centroid ends as the mean of the points
+    # labelled with it.
+    repair_statistics = if labels_of_all_points !== nothing && runner_up_of_all_points !== nothing
+        repair_labels_of_clusters_revived_in_last_pass!(
+            st,
+            X,
+            visiting_order,
+            last(recipe.epoch_rows),
+            labels_of_all_points,
+            runner_up_of_all_points,
+        )
     else
         nothing
     end
+
+    # centers ← mean of the points each centroid received in the last pass.
     centers = finalize!(st)
+
     result = EmeansResult(
         centers,
-        assignments,
+        labels_of_all_points,
         round.(Int, st.pass_counts),
         [s.objective for s in st.stats],
         st.stats,
         recipe,
         st.progress.nsplits,
-        spherical,
-        handover_stats,
+        st.spherical,
+        repair_statistics,
     )
     display === :none || print_summary(result)
     return result
 end
 
 """
-    scatter_labels!(dest, index, labels)
+The points of one pass in a fresh random order: a permutation of
+`1:number_of_trained_points`, or of the columns in `subset` when training on
+a subset of the data.
+"""
+function shuffled_visiting_order(
+        rng::AbstractRNG, number_of_trained_points::Integer, subset::Union{Nothing, Vector{Int}}
+    )
+    order = Random.randperm(rng, number_of_trained_points)
+    return subset === nothing ? order : subset[order]
+end
+
+"""
+    write_batch_labels_at_point_positions!(dest, index, labels)
 
 Write the labels of one batch to the positions `index` of `dest`.
 """
-function scatter_labels!(dest::AbstractVector, index, labels::AbstractVector)
+function write_batch_labels_at_point_positions!(dest::AbstractVector, index, labels::AbstractVector)
     @inbounds for i in eachindex(index)
         dest[index[i]] = labels[i]
     end
