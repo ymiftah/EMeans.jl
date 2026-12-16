@@ -13,42 +13,22 @@ using PrecompileTools: @setup_workload, @compile_workload
 using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @groupsize, @uniform, @groupreduce
 using Random: Random, AbstractRNG
 using Statistics: median
-using Clustering:
-    Clustering,
-    ClusteringResult,
-    KmeansResult,
-    SeedingAlgorithm,
-    assignments,
-    counts,
-    initseeds,
-    nclusters,
-    wcounts
 
 export emeans, assign, EmeansResult, EpochStats, IndexIVFFlat
 export EmeansState, BatchStats
 export scheduled_alpha
 export emeans_balanced, BalancedEmeansResult, BalancedEmeansState, BalancedRecipe
 export BalancedEpochStats, CapStats
-# Re-exported from Clustering.jl.
-export assignments, counts, nclusters, wcounts, KmeansResult
+# The caller-driven training loop, in the order the functions are called.
+export start_training!, train_on_batch!, finish_pass!, finish_training!
+# The steps inside `train_on_batch!`, for batches supplied in several parts.
+export assign_batch_and_accumulate_statistics!, move_centroids_toward_batch_means!
+export revive_underused_clusters_when_due!
 
-# Low-level caller-driven loop and plan symbols: public API without polluting
-# caller namespaces with generic names like `step!`, `update!`, or `Recipe`.
+# Public without being exported: generic names that would clash in the
+# caller's namespace.
 @static if VERSION >= v"1.11.0-DEV"
-    eval(
-        Expr(
-            :public,
-            :Recipe,
-            :begin!,
-            :accumulate!,
-            :update!,
-            :step!,
-            :end_epoch!,
-            :finalize!,
-            :add!,
-            :search_2nn,
-        ),
-    )
+    eval(Expr(:public, :Recipe, :add!, :search_2nn))
 end
 
 const KA = KernelAbstractions
@@ -64,6 +44,7 @@ include("spherical.jl")
 include("revival.jl")
 include("closing.jl")
 include("result.jl")
+include("seeding.jl")
 include("train.jl")
 include("balanced/recipe.jl")
 include("balanced/cap.jl")

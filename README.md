@@ -27,7 +27,7 @@ using EMeans
 X = rand(Float32, 64, 200_000)        # one point per column
 r = emeans(X, 500)                    # 500 clusters, 5 passes by default
 r.centers                             # 64×500 centroids
-assignments(r)                        # 1-based label per point (from the last pass)
+r.assignments                         # 1-based label per point (from the last pass)
 labels, distances = assign(r, X)      # nearest final centroid
 ```
 
@@ -42,7 +42,7 @@ For clusters of nearly equal size, use `emeans_balanced`:
 
 ```julia
 r = emeans_balanced(X, 500)           # 25 passes by default
-extrema(counts(r))
+extrema(r.counts)
 labels, distances = assign(r, X)      # routed with learned biases
 ```
 

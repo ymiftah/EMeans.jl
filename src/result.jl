@@ -1,7 +1,7 @@
-# Result type and its Clustering.jl interface.
+# Result type.
 
 """
-    EmeansResult <: Clustering.ClusteringResult
+    EmeansResult
 
 The output of [`emeans`](@ref).
 
@@ -31,14 +31,14 @@ it. The exception is training with `closing_handover=false` or
 both centroids of the split are then the mean of the points they received
 after it, and `counts` counts only those.
 
-`Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
-type.
+With Clustering.jl loaded, its `assignments`, `counts`, `nclusters` and
+`wcounts` work on this type, and `KmeansResult(r, X)` converts it.
 """
 struct EmeansResult{
         C <: AbstractMatrix{<:AbstractFloat},
         A <: Union{Nothing, AbstractVector{Int}},
         H <: Union{Nothing, NamedTuple{(:second, :searched, :twins), NTuple{3, Int}}},
-    } <: ClusteringResult
+    }
     centers::C
     assignments::A
     counts::Vector{Int}
@@ -48,14 +48,6 @@ struct EmeansResult{
     nsplits::Int
     spherical::Bool
     handover_stats::H
-end
-
-Clustering.wcounts(r::EmeansResult) = Float64.(r.counts)
-
-function Clustering.assignments(r::EmeansResult)
-    r.assignments === nothing &&
-        throw(ArgumentError("assignments were not captured (capture_assignments=false)"))
-    return r.assignments
 end
 
 function Base.show(io::IO, r::EmeansResult)
@@ -75,45 +67,4 @@ result, the second output holds inner products, where higher is closer.
 """
 function assign(r::EmeansResult, X::AbstractMatrix{<:Real}; kwargs...)
     return assign(r.centers, X; spherical = r.spherical, kwargs...)
-end
-
-"""
-    KmeansResult(r::EmeansResult, X)
-
-Convert to Clustering.jl's `KmeansResult`, for code that dispatches on it. `X`
-is the training data; the costs are the squared distances of its points to
-the centroids they are labelled with. Every point must have a label.
-"""
-function Clustering.KmeansResult(r::EmeansResult, X::AbstractMatrix{<:Real})
-    labels = assignments(r)
-    size(X) == (size(r.centers, 1), length(labels)) ||
-        throw(DimensionMismatch("X is not the data this result was trained on"))
-    all(>(0), labels) ||
-        throw(ArgumentError("some points have no label: the last pass did not visit them"))
-    X = one_based(X)
-    centers = Matrix(host_array(r.centers))
-    costs = label_costs(centers, host_array(X), labels)
-    return KmeansResult(
-        centers,
-        Vector{Int}(labels),
-        costs,
-        copy(r.counts),
-        wcounts(r),
-        sum(costs),
-        r.recipe.total_steps,
-        true,
-    )
-end
-
-"Squared distance of each column of `X` to the column of `centers` it is labelled with."
-function label_costs(centers::Matrix{D}, X::AbstractMatrix, labels) where {D}
-    costs = Vector{D}(undef, length(labels))
-    @inbounds for i in eachindex(labels)
-        cost = zero(D)
-        for l in axes(centers, 1)
-            cost += abs2(D(X[l, i]) - centers[l, labels[i]])
-        end
-        costs[i] = cost
-    end
-    return costs
 end

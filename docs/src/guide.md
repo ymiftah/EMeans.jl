@@ -2,7 +2,7 @@
 
 > **Algorithm & theory:** For how e-means, scaling laws, cluster revival, and balanced dual updates work, see the official Python reference in [faiss (`contrib/e_means`)](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means) and the [paper](https://arxiv.org/abs/2611.09501).
 
-All data matrices are `d × n` (one point per column). See [Julia Specifics](@ref) for layout, precision, GPU, and `Clustering.jl` details, and [API Reference](@ref) for all keywords and fields.
+All data matrices are `d × n` (one point per column). See [Julia Specifics](@ref) for layout, precision, GPU, and optional `Clustering.jl` support, and [API Reference](@ref) for all keywords and fields.
 
 ## Standard e-means
 
@@ -14,7 +14,7 @@ X = randn(rng, Float32, 64, 20_000)
 
 r = emeans(X, 100; rng)                    # 5 passes by default
 labels, distances = assign(r, X)           # exact nearest final centroid
-size(r.centers), extrema(labels), length(counts(r))
+size(r.centers), extrema(labels), length(r.counts)
 ```
 
 Common overrides (batch size and `alpha0` are chosen automatically from scaling laws unless specified):
@@ -55,7 +55,7 @@ rb = emeans_balanced(Xb, 32; nepochs=10, rng)
 
 labels_bal, dists_bal = assign(rb, Xb)               # biased (balanced) routing
 labels_nn, dists_nn = assign(rb, Xb; biased=false)   # plain nearest centroid
-extrema(counts(rb))
+extrema(rb.counts)
 ```
 
 Relax exact balance into an allowed size band with `lower_factor` and `upper_factor`, or inspect the training/polish split with [`BalancedRecipe`](@ref):
@@ -63,7 +63,7 @@ Relax exact balance into an allowed size band with `lower_factor` and `upper_fac
 ```@example guide
 rb_band = emeans_balanced(Xb, 32; nepochs=10, lower_factor=0.8, upper_factor=1.25, rng)
 rec_b = BalancedRecipe(size(Xb, 2), size(Xb, 1), 32; nepochs=10)
-(extrema(counts(rb_band)), (rec_b.train_epochs, rec_b.polish_epochs))
+(extrema(rb_band.counts), (rec_b.train_epochs, rec_b.polish_epochs))
 ```
 
 ## Approximate search (`IndexIVFFlat`)
@@ -88,20 +88,20 @@ d, k, n = 8, 20, 4_000
 Y = randn(MersenneTwister(2), Float32, d, n)
 
 st = EmeansState(d, k, n; nepochs=3, rng=MersenneTwister(3))
-EMeans.begin!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
+start_training!(st, Y[:, randperm(MersenneTwister(4), n)[1:k]])
 
 shuffler = MersenneTwister(5)
 for rows in st.recipe.epoch_rows
     order = randperm(shuffler, n)[1:rows]
     for first in 1:st.recipe.batch_size:rows
         idx = order[first:min(first + st.recipe.batch_size - 1, rows)]
-        EMeans.step!(st, Y[:, idx])
+        train_on_batch!(st, Y[:, idx])
     end
-    EMeans.end_epoch!(st)
+    finish_pass!(st)
 end
-centers = EMeans.finalize!(st)
+centers = finish_training!(st)
 size(centers)
 ```
 
-- If a single batch is too large for memory, call [`EMeans.accumulate!`](@ref) on sub-batches and then [`EMeans.update!`](@ref) once with the last returned [`BatchStats`](@ref).
+- If a single batch is too large for memory, call [`assign_batch_and_accumulate_statistics!`](@ref) on sub-batches, then [`move_centroids_toward_batch_means!`](@ref) once with the last returned [`BatchStats`](@ref), then [`revive_underused_clusters_when_due!`](@ref).
 - For [`BalancedEmeansState`](@ref), every batch must have exactly `st.recipe.batch_size` points (`st.recipe.steps_per_pass` batches per pass; remainder points are skipped).

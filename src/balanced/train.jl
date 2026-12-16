@@ -1,7 +1,7 @@
 # One-call balanced training on data held in memory, and its result type.
 
 """
-    BalancedEmeansResult <: Clustering.ClusteringResult
+    BalancedEmeansResult
 
 The output of [`emeans_balanced`](@ref).
 
@@ -21,12 +21,12 @@ The output of [`emeans_balanced`](@ref).
 - `nsplits`, `ninplace`: clusters revived by a split, and in place.
 - `cap_stats`: the [`CapStats`](@ref) of the run.
 
-`Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
-type.
+With Clustering.jl loaded, its `assignments`, `counts`, `nclusters` and
+`wcounts` work on this type.
 """
 struct BalancedEmeansResult{
         T <: AbstractFloat, C <: AbstractMatrix{T}, A <: Union{Nothing, AbstractVector{Int}},
-    } <: ClusteringResult
+    }
     centers::C
     bias::Vector{T}
     assignments::A
@@ -37,14 +37,6 @@ struct BalancedEmeansResult{
     nsplits::Int
     ninplace::Int
     cap_stats::CapStats
-end
-
-Clustering.wcounts(r::BalancedEmeansResult) = Float64.(r.counts)
-
-function Clustering.assignments(r::BalancedEmeansResult)
-    r.assignments === nothing &&
-        throw(ArgumentError("assignments were not captured (capture_assignments=false)"))
-    return r.assignments
 end
 
 function Base.show(io::IO, r::BalancedEmeansResult)
@@ -166,7 +158,7 @@ and the counts are returned on the host.
 ```julia
 X = rand(Float32, 32, 100_000)
 r = emeans_balanced(X, 256)
-extrema(counts(r))                      # close to 100_000 / 256
+extrema(r.counts)                       # close to 100_000 / 256
 labels, distances = assign(r, rand(Float32, 32, 1000))
 ```
 """
@@ -231,7 +223,7 @@ function train!(
         display::Symbol,
     )
     n = size(X, 2)
-    begin!(st, initial)
+    start_training!(st, initial)
     recipe = st.recipe
     trained = recipe.n
     display === :none || print_header(recipe)
@@ -245,12 +237,12 @@ function train!(
         for first in 1:batch:rows
             index = view(order, first:(first + batch - 1))
             codes = train_batch!(st, X, index)
-            capture && assignments !== nothing && scatter_labels!(assignments, index, codes)
+            capture && assignments !== nothing && write_batch_labels_at_point_positions!(assignments, index, codes)
         end
-        stat = end_epoch!(st)
+        stat = finish_pass!(st)
         display === :iter && print_epoch(recipe, epoch, stat)
     end
-    centers = finalize!(st)
+    centers = finish_training!(st)
     counts = copy(st.pass_counts)
     if assignments !== nothing && rows < trained
         # The points the last pass skipped are routed with the final bias.
@@ -270,8 +262,8 @@ function train!(
         [s.objective for s in st.stats],
         st.stats,
         recipe,
-        st.nsplits,
-        st.ninplace,
+        st.progress.nsplits,
+        st.progress.ninplace,
         st.cap_stats,
     )
     display === :none || print_summary(result)

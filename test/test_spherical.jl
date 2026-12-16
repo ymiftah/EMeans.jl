@@ -10,16 +10,16 @@ using JLArrays: JLArray
         st = EmeansState(
             2, 3, 6; nepochs = 1, batch_size = 6, alpha0 = 1, spherical = true, chunk_size = 2
         )
-        begin!(st, init)
-        stats = accumulate!(st, points)
+        start_training!(st, init)
+        stats = assign_batch_and_accumulate_statistics!(st, points)
         # A zero centroid scores 0 against every point; ties go to the lowest label.
         @test stats.labels == [1, 2, 2, 3, 1, 1]
         @test st.batch_counts == [3, 2, 1]
         @test st.batch_sums == Float32[0 1.25 -1; 0 sqrt(15) / 4 0]
         @test stats.objective ≈ 7.5 atol = 1.0e-6     # Σ (2 − 2⟨x, c⟩)
-        update!(st, stats)
-        end_epoch!(st)
-        centers = finalize!(st)
+        move_centroids_toward_batch_means!(st, stats); revive_underused_clusters_when_due!(st)
+        finish_pass!(st)
+        centers = finish_training!(st)
         @test centers[:, 1] == [0, 0]               # a zero mean stays zero
         @test st.stats[1].objective ≈ 7.5 atol = 1.0e-6
         scores = centers' * points
@@ -31,8 +31,8 @@ using JLArrays: JLArray
         # A point opposite to a centroid prefers the zero centroid, as a zero
         # point does; each then costs 2.
         st = EmeansState(2, 2, 2; nepochs = 1, batch_size = 2, alpha0 = 1, spherical = true)
-        begin!(st, Float32[0 1; 0 0])
-        stats = accumulate!(st, Float32[-1 0; 0 0])
+        start_training!(st, Float32[0 1; 0 0])
+        stats = assign_batch_and_accumulate_statistics!(st, Float32[-1 0; 0 0])
         @test (stats.labels, stats.objective) == ([1, 1], 4.0)
     end
 
@@ -67,12 +67,12 @@ using JLArrays: JLArray
 
     @testset "emeans" begin
         r = emeans(X, 15; spherical = true, rng = MersenneTwister(1))
-        labels = assignments(r)
+        labels = r.assignments
         @test r.spherical
         @test all(c -> isapprox(norm(c), 1; atol = 1.0e-5), eachcol(r.centers))
         # Closing: each centroid is the direction of the mean of its points.
         @test is_mean_of_members(r.centers, X, labels; direction = true)
-        @test counts(r) == [count(==(j), labels) for j in 1:15]
+        @test r.counts == [count(==(j), labels) for j in 1:15]
         # `assign` on the result returns similarities; for unit vectors the
         # cost 2 − 2⟨x, c⟩ is the squared distance.
         similarity = assign(r, X)[2]
@@ -84,7 +84,7 @@ using JLArrays: JLArray
         @test r64.centers isa Matrix{Float64}
         @test all(c -> isapprox(norm(c), 1; atol = 1.0e-12), eachcol(r64.centers))
         @test is_mean_of_members(
-            r64.centers, Float64.(X), assignments(r64); rtol = 1.0e-10, direction = true
+            r64.centers, Float64.(X), r64.assignments; rtol = 1.0e-10, direction = true
         )
         @test assign(r64, Float64.(X))[2] isa Vector{Float64}
     end
@@ -99,13 +99,13 @@ using JLArrays: JLArray
             device = emeans(JLArray(X), 15; rng = MersenneTwister(2), kwargs...)
             @test host.nsplits >= 1
             @test all(in(assign(host, X)[1]), 1:15)
-            @test assignments(device) == assignments(host)
+            @test device.assignments == host.assignments
             @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
             @test device.objective ≈ host.objective rtol = 1.0e-5
             if revival === :cost
                 @test host.handover_stats !== nothing
-                @test counts(host) == [count(==(j), assignments(host)) for j in 1:15]
-                @test is_mean_of_members(host.centers, X, assignments(host); direction = true)
+                @test host.counts == [count(==(j), host.assignments) for j in 1:15]
+                @test is_mean_of_members(host.centers, X, host.assignments; direction = true)
             end
         end
     end

@@ -127,14 +127,14 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         others = T === Float32 ? (device, run(data; kernels = true)) : (device,)
         rtol = T === Float32 ? 1.0e-4 : 1.0e-10
         for other in others
-            @test assignments(other) == assignments(host)
-            @test (counts(other), other.nsplits) == (counts(host), host.nsplits)
+            @test other.assignments == host.assignments
+            @test (other.counts, other.nsplits) == (host.counts, host.nsplits)
             @test isapprox(Array(other.centers), host.centers; rtol)
             @test isapprox(other.objective, host.objective; rtol)
         end
         if revival === :cost && nepochs == 1
-            @test sum(counts(device)) == n
-            @test is_mean_of_members(device.centers, data, assignments(device))
+            @test sum(device.counts) == n
+            @test is_mean_of_members(device.centers, data, device.assignments)
         end
     end
 
@@ -155,13 +155,10 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         # Across 25 Float32 revivals, a 1-ULP GEMM rounding difference between
         # cuBLAS and OpenBLAS can permute tied cluster IDs; compare the trained
         # mask, sorted counts, and objective.
-        @test iszero.(assignments(subset)) == iszero.(assignments(host_subset))
-        @test sort(counts(subset)) == sort(counts(host_subset))
+        @test iszero.(subset.assignments) == iszero.(host_subset.assignments)
+        @test sort(subset.counts) == sort(host_subset.counts)
         @test subset.objective ≈ host_subset.objective rtol = 1.0e-4
         @test assign(by_index, Xd)[1] isa DeviceArray{Int}
-        km = KmeansResult(by_index, Xd)
-        @test km.centers isa Matrix{Float32}
-        @test km.totalcost ≈ sum(Float64, assign(by_index, X)[2]) rtol = 1.0e-2
         bad = copy(X)
         bad[1, 1] = NaN32
         @test_throws ArgumentError emeans(DEVICE.array(bad), 30; init = collect(2:31))
@@ -172,25 +169,25 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         X = X[:, randperm(MersenneTwister(8), n)]
         st = EmeansState(8, 30, n; backend = DEVICE.backend, rng = MersenneTwister(7))
         host = EmeansState(8, 30, n; rng = MersenneTwister(7))
-        begin!(st, X[:, 1:30])                       # host initial centroids are moved
-        begin!(host, X[:, 1:30])
-        @test_throws ArgumentError accumulate!(st, X[:, 1:10])      # batch on the host
-        @test_throws ArgumentError accumulate!(host, DEVICE.array(X[:, 1:10]))
+        start_training!(st, X[:, 1:30])                       # host initial centroids are moved
+        start_training!(host, X[:, 1:30])
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:10])      # batch on the host
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(host, DEVICE.array(X[:, 1:10]))
         batch_size = st.recipe.batch_size
         same_labels = true
         for rows in st.recipe.epoch_rows
             for first in 1:batch_size:rows
                 columns = first:min(first + batch_size - 1, rows)
                 same_labels &=
-                    step!(st, DEVICE.array(X[:, columns])) == step!(host, X[:, columns])
+                    train_on_batch!(st, DEVICE.array(X[:, columns])) == train_on_batch!(host, X[:, columns])
             end
-            end_epoch!(st)
-            end_epoch!(host)
+            finish_pass!(st)
+            finish_pass!(host)
         end
         @test same_labels
-        @test finalize!(st) isa DeviceArray{Float32}
-        @test Array(finalize!(st)) ≈ finalize!(host) rtol = 1.0e-4
-        @test st.nsplits == host.nsplits
+        @test finish_training!(st) isa DeviceArray{Float32}
+        @test Array(finish_training!(st)) ≈ finish_training!(host) rtol = 1.0e-4
+        @test st.progress.nsplits == host.progress.nsplits
     end
 
     @testset "accumulate against the host, axes=$axes removal=$removal" for (
@@ -250,7 +247,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         host = emeans_balanced(B, k; nepochs = 6, rng = MersenneTwister(1))
         device = emeans_balanced(DEVICE.array(B), k; nepochs = 6, rng = MersenneTwister(1))
         @test device.centers isa DeviceArray{Float32}
-        @test mean(assignments(device) .== assignments(host)) > 0.98
+        @test mean(device.assignments .== host.assignments) > 0.98
         @test Array(device.centers) ≈ host.centers rtol = 1.0e-2
         @test device.bias ≈ host.bias rtol = 1.0e-2 atol = 1.0e-2
 
@@ -259,7 +256,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         host = emeans(B, k; kwargs...)
         kwargs = (; init, spherical = true, nepochs = 2, rng = MersenneTwister(2))
         device = emeans(DEVICE.array(B), k; kwargs...)
-        @test assignments(device) == assignments(host)
+        @test device.assignments == host.assignments
         @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
         @test device.objective ≈ host.objective rtol = 1.0e-4
         sim, hsim = assign(device, DEVICE.array(B)), assign(host, B)
@@ -270,13 +267,13 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             DEVICE.array(B), k; init, spherical = true, nepochs = 2, centroid_block = 5,
             rng = MersenneTwister(2),
         )
-        @test assignments(tiled_sph) == assignments(host)
+        @test tiled_sph.assignments == host.assignments
         @test Array(tiled_sph.centers) ≈ host.centers rtol = 1.0e-4
         host_euc = emeans(B, k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3))
         tiled_euc = emeans(
             DEVICE.array(B), k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3)
         )
-        @test assignments(tiled_euc) == assignments(host_euc)
+        @test tiled_euc.assignments == host_euc.assignments
         @test Array(tiled_euc.centers) ≈ host_euc.centers rtol = 1.0e-4
     end
 

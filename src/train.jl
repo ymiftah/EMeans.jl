@@ -17,9 +17,10 @@ choosing.
   smaller: lower error, more updates), or `:auto`, which picks `:quality` for
   `d ≤ $AUTO_QUALITY_MAX_D`.
 - `batch_size`, `alpha0`: override the batch size and the initial step size.
-- `init=:rand`: initial centroids. A seeding algorithm name or object of
-  Clustering.jl (`:rand`, `:kmpp`, ...), a vector of `k` column indices, or a
-  `d×k` matrix.
+- `init=:rand`: initial centroids. `:rand` (distinct random points), `:kmpp`
+  (k-means++), a vector of `k` column indices, or a `d×k` matrix. With
+  Clustering.jl loaded, also any of its seeding algorithms (`:kmcen`, a
+  `SeedingAlgorithm`).
 - `revival=:cost`: how clusters that receive too few points are revived, by
   splitting a busy cluster in two.
   - `:cost`: move a centroid when removing it costs less than splitting
@@ -55,15 +56,16 @@ another device. The labels and counts are returned on the host. On a GPU:
 
 - the data is not checked for NaN or infinite values beyond what assignment
   detects;
-- use `init=:rand` (the default), a vector of indices or a matrix: the other
-  seeding algorithms of Clustering.jl index the data one element at a time.
+- `init=:kmpp` computes its distances on the GPU and copies them to the host
+  once per centroid; the seeding algorithms of Clustering.jl index the data
+  one element at a time and are not suited.
 
 # Examples
 ```julia
 X = rand(Float32, 64, 200_000)
 r = emeans(X, 500)
 r.centers                     # 64×500
-assignments(r)                # label of each point, from the last pass
+r.assignments                 # label of each point, from the last pass
 labels, distances = assign(r, rand(Float32, 64, 1000))
 ```
 """
@@ -118,8 +120,19 @@ function emeans(
     )
 end
 
-# The training loop, behind a function barrier: it is compiled for the concrete
-# type of the state, which `emeans` cannot infer from its keywords.
+# The training loop, written to be read from top to bottom. In outline:
+#
+#     centers ← k initial points
+#     for each pass over the data, in a fresh random order:
+#         for each mini-batch:
+#             1. assign every point to its nearest centroid
+#             2. accumulate the statistics of each cluster
+#             3. move each centroid toward the mean of its points
+#             4. every few steps, revive the clusters that are underused
+#     centers ← mean of the points each centroid received in the last pass
+#
+# It sits behind a function barrier: it is compiled for the concrete type of
+# the state, which `emeans` cannot infer from its keywords.
 function train!(
         st::EmeansState,
         X::AbstractMatrix{<:Real},
@@ -130,109 +143,129 @@ function train!(
         closing_handover::Bool,
         display::Symbol,
     )
-    n = size(X, 2)
-    begin!(st, initial)
     recipe = st.recipe
-    k, trained, spherical = recipe.k, recipe.n, st.spherical
+    k, batch_size = recipe.k, recipe.batch_size
+    number_of_points, number_of_trained_points = size(X, 2), recipe.n
+    number_of_passes = length(recipe.epoch_rows)
     display === :none || print_header(recipe)
-    assignments = capture_assignments ? zeros(Int, n) : nothing
-    labels = capture_assignments ? Vector{Int}(undef, recipe.batch_size) : nothing
-    handover = capture_assignments && closing_handover && st.revival === :cost
-    second_labels = handover ? zeros(Int32, n) : nothing
-    second = handover ? Vector{Int}(undef, recipe.batch_size) : nothing
-    order = Int[]
-    for (epoch, rows) in enumerate(recipe.epoch_rows)
-        order = Random.randperm(rng, trained)
-        subset === nothing || (order = subset[order])
-        last_pass = epoch == length(recipe.epoch_rows)
-        capture = capture_assignments && last_pass
-        handover && last_pass && (st.handover = Handover(k))
-        for first in 1:(recipe.batch_size):rows
-            index = view(order, first:min(first + recipe.batch_size - 1, rows))
-            if capture && assignments !== nothing && labels !== nothing
-                accumulate_points!(st, X, index, labels, second)
-                scatter_labels!(assignments, index, labels)
-                record = st.handover
-                if record !== nothing && second_labels !== nothing && second !== nothing
-                    scatter_labels!(second_labels, index, second)
-                    record.done += length(index)
+
+    # centers ← k initial points; every centroid starts with a small mass.
+    start_training!(st, initial)
+
+    # Where the labels of the last pass are kept, when the caller wants them.
+    # Label 0 marks a point that the last pass did not visit.
+    labels_of_all_points = capture_assignments ? zeros(Int, number_of_points) : nothing
+    labels_of_batch = capture_assignments ? Vector{Int}(undef, batch_size) : nothing
+    # A cost-based revival in the last pass leaves some labels out of date.
+    # To repair them at the end, the runner-up centroid of each point is kept.
+    repair_labels = capture_assignments && closing_handover && st.revival === :cost
+    runner_up_of_all_points = repair_labels ? zeros(Int32, number_of_points) : nothing
+    runner_up_of_batch = repair_labels ? Vector{Int}(undef, batch_size) : nothing
+
+    visiting_order = Int[]
+    for (pass, points_in_pass) in enumerate(recipe.epoch_rows)
+        # A fresh random order of the points for this pass.
+        visiting_order = shuffled_visiting_order(rng, number_of_trained_points, subset)
+        is_last_pass = pass == number_of_passes
+        record_labels = capture_assignments && is_last_pass
+        repair_labels && is_last_pass && (st.progress.handover = Handover(k))
+
+        for batch_start in 1:batch_size:points_in_pass
+            batch_stop = min(batch_start + batch_size - 1, points_in_pass)
+            batch_columns = view(visiting_order, batch_start:batch_stop)
+
+            # 1. Assign every point of the batch to its nearest centroid.
+            # 2. Accumulate, for each cluster, the sum and the count of its
+            #    points, and the statistics the revival needs.
+            if record_labels && labels_of_all_points !== nothing && labels_of_batch !== nothing
+                assign_batch_and_accumulate_statistics!(
+                    st, X, batch_columns, labels_of_batch, runner_up_of_batch
+                )
+                write_batch_labels_at_point_positions!(
+                    labels_of_all_points, batch_columns, labels_of_batch
+                )
+                revivals_of_last_pass = st.progress.handover
+                if revivals_of_last_pass !== nothing &&
+                        runner_up_of_all_points !== nothing && runner_up_of_batch !== nothing
+                    write_batch_labels_at_point_positions!(
+                        runner_up_of_all_points, batch_columns, runner_up_of_batch
+                    )
+                    revivals_of_last_pass.done += length(batch_columns)
                 end
             else
-                accumulate_points!(st, X, index, nothing)
+                assign_batch_and_accumulate_statistics!(st, X, batch_columns, nothing)
             end
-            update!(st)
+
+            # 3. Move each centroid toward the mean of its points in the
+            #    batch; a centroid with more mass moves less.
+            move_centroids_toward_batch_means!(st)
+
+            # 4. Every few steps, revive the underused clusters by splitting
+            #    busy ones in two.
+            revive_underused_clusters_when_due!(st)
         end
-        stat = end_epoch!(st)
-        display === :iter && print_epoch(recipe, epoch, stat)
+
+        # Record the objective and the balance of the pass, and reset its totals.
+        statistics_of_pass = finish_pass!(st)
+        display === :iter && print_epoch(recipe, pass, statistics_of_pass)
     end
-    handover_stats = if assignments !== nothing && second_labels !== nothing
-        handover_finish!(st, X, order, last(recipe.epoch_rows), assignments, second_labels)
+
+    # Bring the labels of the last pass up to date with the revivals that
+    # happened during it, so that each centroid ends as the mean of the points
+    # labelled with it.
+    repair_statistics = if labels_of_all_points !== nothing && runner_up_of_all_points !== nothing
+        repair_labels_of_clusters_revived_in_last_pass!(
+            st,
+            X,
+            visiting_order,
+            last(recipe.epoch_rows),
+            labels_of_all_points,
+            runner_up_of_all_points,
+        )
     else
         nothing
     end
-    centers = finalize!(st)
+
+    # centers ← mean of the points each centroid received in the last pass.
+    centers = finish_training!(st)
+
     result = EmeansResult(
         centers,
-        assignments,
+        labels_of_all_points,
         round.(Int, st.pass_counts),
         [s.objective for s in st.stats],
         st.stats,
         recipe,
-        st.nsplits,
-        spherical,
-        handover_stats,
+        st.progress.nsplits,
+        st.spherical,
+        repair_statistics,
     )
     display === :none || print_summary(result)
     return result
 end
 
 """
-    scatter_labels!(dest, index, labels)
+The points of one pass in a fresh random order: a permutation of
+`1:number_of_trained_points`, or of the columns in `subset` when training on
+a subset of the data.
+"""
+function shuffled_visiting_order(
+        rng::AbstractRNG, number_of_trained_points::Integer, subset::Union{Nothing, Vector{Int}}
+    )
+    order = Random.randperm(rng, number_of_trained_points)
+    return subset === nothing ? order : subset[order]
+end
+
+"""
+    write_batch_labels_at_point_positions!(dest, index, labels)
 
 Write the labels of one batch to the positions `index` of `dest`.
 """
-function scatter_labels!(dest::AbstractVector, index, labels::AbstractVector)
+function write_batch_labels_at_point_positions!(dest::AbstractVector, index, labels::AbstractVector)
     @inbounds for i in eachindex(index)
         dest[index[i]] = labels[i]
     end
     return dest
-end
-
-"""
-Sorted columns to train on when `max_points_per_centroid` binds, or `nothing`
-to train on all of them.
-"""
-function training_subset(X, k, max_points_per_centroid, rng)
-    max_points_per_centroid === nothing && return nothing
-    max_points_per_centroid >= 1 || throw(
-        ArgumentError(
-            "max_points_per_centroid must be positive, got $max_points_per_centroid"
-        ),
-    )
-    limit = max_points_per_centroid * k
-    size(X, 2) > limit || return nothing
-    return sort!(initseeds(:rand, X, limit; rng))
-end
-
-function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
-    init = one_based(init)
-    size(init) == (size(X, 1), k) || throw(
-        DimensionMismatch(
-            "initial centroids have size $(size(init)), expected $((size(X, 1), k))"
-        ),
-    )
-    return init
-end
-
-function initial_centers(init::AbstractVector{<:Integer}, X, k, rng)
-    length(init) == k ||
-        throw(ArgumentError("init holds $(length(init)) indices, expected $k"))
-    checkbounds(X, :, init)
-    return X[:, init]
-end
-
-function initial_centers(init::Union{Symbol, SeedingAlgorithm}, X, k, rng)
-    return X[:, initseeds(init, X, k; rng)]
 end
 
 function print_header(recipe::Recipe)

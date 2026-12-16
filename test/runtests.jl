@@ -39,5 +39,6 @@ GROUP in ("all", "core", "aqua", "jet") ||
         include("test_balanced.jl")
         include("test_ivf.jl")
         include("test_backends.jl")
+        include("test_clustering.jl")
     end
 end

@@ -414,6 +414,7 @@ function assign_block!(
         second::Bool = false,
         raw::Bool = false,
         need_objective::Bool = true,
+        energy::Bool = false,      # host workspaces only; see `rows_energy`
         rows::AbstractMatrix{T} = view(ws.rows, :, 1:m),
     ) where {T}
     need_objective &&

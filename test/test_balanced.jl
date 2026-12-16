@@ -61,10 +61,10 @@ end
 
 "Run the single batch of a one-pass state and finish it."
 function one_batch!(st, init, X)
-    begin!(st, init)
-    labels = step!(st, X)
-    end_epoch!(st)
-    finalize!(st)
+    start_training!(st, init)
+    labels = train_on_batch!(st, X)
+    finish_pass!(st)
+    finish_training!(st)
     return labels
 end
 
@@ -154,17 +154,17 @@ end
         )
         @test st.batch_sums isa Matrix{Float64}
         @test st.batch_counts isa Vector{Float64}
-        begin!(st, Float32[0 100])
-        step!(st, points)
-        end_epoch!(st)
+        start_training!(st, Float32[0 100])
+        train_on_batch!(st, points)
+        finish_pass!(st)
         @test st.centers == Float32[1 99]
         bias_after_train = copy(st.bias)
         @test bias_after_train == Float32[-(2^23) / (2^23 + 1), 2^23 / (2^23 + 1)]
         for _ in 2:3
-            step!(st, points)
-            end_epoch!(st)
+            train_on_batch!(st, points)
+            finish_pass!(st)
         end
-        @test finalize!(st) == Float32[1 99]
+        @test finish_training!(st) == Float32[1 99]
         @test st.bias[1] < bias_after_train[1]
         @test st.bias[2] > bias_after_train[2]
         @test st.bias[1] ≈ -st.bias[2]
@@ -172,8 +172,8 @@ end
 
     @testset "partial batches are refused" begin
         st = BalancedEmeansState(1, 2, 4; nepochs = 1, polish_epochs = 0, batch_size = 4)
-        begin!(st, Float32[0 4])
-        @test_throws ArgumentError step!(st, zeros(Float32, 1, 3))
+        start_training!(st, Float32[0 4])
+        @test_throws ArgumentError train_on_batch!(st, zeros(Float32, 1, 3))
     end
 
     @testset "recipe" begin
@@ -299,7 +299,7 @@ end
             donor_rule = :largest,
             backend = KernelAbstractions.get_backend(to_device(zeros(1))),
         )
-        begin!(st, repeat(Float32[1 2 3 4]; inner = (6, 1)))
+        start_training!(st, repeat(Float32[1 2 3 4]; inner = (6, 1)))
         copyto!(st.usage, Float32[8, 0.001, 4, 0.002])
         st.bias .= Float32[1, -3, 2, 5]
         st.lam .= Float32[0, 3, 0, 0]
@@ -307,7 +307,7 @@ end
         # Live biases 1 and 2: the reference is 1. Cluster 2 is below it and
         # is revived in place; cluster 4 takes a split of cluster 1.
         @test EMeans.revive!(st) == 2
-        @test (st.ninplace, st.nsplits) == (1, 1)
+        @test (st.progress.ninplace, st.progress.nsplits) == (1, 1)
         @test Array(st.usage) ≈ Float32[4, (8 + 0.001f0 + 4 + 0.002f0) / 4, 4, 4]
         @test (st.bias, st.lam, st.mu) ==
             (Float32[1, 1, 2, 1], Float32[0, 0, 0, 0], Float32[1, 1, 2, 1])
@@ -328,14 +328,11 @@ end
         emeans_balanced(data, clusters; nepochs = 10, rng = MersenneTwister(1), kwargs...)
     base = fit()
 
-    @testset "result and Clustering.jl interface" begin
-        labels = assignments(base)
+    @testset "result" begin
+        labels = base.assignments
         @test base isa BalancedEmeansResult{Float32}
-        @test base isa EMeans.Clustering.ClusteringResult
         @test size(base.centers) == (6, k) && base.bias isa Vector{Float32}
-        @test nclusters(base) == k
-        @test counts(base) == sizes(labels) && all(in(1:k), labels)
-        @test wcounts(base) == Float64.(counts(base))
+        @test base.counts == sizes(labels) && all(in(1:k), labels)
         @test [s.phase for s in base.stats] == [fill(:train, 6); fill(:polish, 4)]
         @test all(s -> s.nsplits == 0 && s.ninplace == 0, base.stats[7:end])
         @test (sum(s -> s.nsplits, base.stats), sum(s -> s.ninplace, base.stats)) ==
@@ -347,7 +344,7 @@ end
         # Sizes are even, in the last pass and for the biased routing of the data.
         routed, routed_distances = assign(base, X)
         @test last(base.stats).imbalance < 1.002
-        @test size_spread(counts(base)) < 0.05 && size_spread(sizes(routed)) < 0.05
+        @test size_spread(base.counts) < 0.05 && size_spread(sizes(routed)) < 0.05
         # The distances returned do not include the bias.
         distances = all_distances(base.centers, X)
         @test routed_distances ≈ [distances[routed[i], i] for i in 1:n] rtol = 1.0e-3
@@ -365,8 +362,7 @@ end
         unlabelled = fit(; capture_assignments = false)
         @test (unlabelled.centers, unlabelled.bias) == (base.centers, base.bias)
         @test unlabelled.assignments === nothing
-        @test_throws ArgumentError assignments(unlabelled)
-        @test sum(counts(unlabelled)) == base.recipe.pass_rows
+        @test sum(unlabelled.counts) == base.recipe.pass_rows
     end
 
     @testset "options" begin
@@ -374,36 +370,36 @@ end
         # Float64 data gives a Float64 model.
         wide = fit(Float64.(X))
         @test wide.centers isa Matrix{Float64} && wide.bias isa Vector{Float64}
-        @test size_spread(counts(wide)) < 0.05
+        @test size_spread(wide.counts) < 0.05
         # Initial centroids as a matrix or as indices.
         @test fit(; init = X[:, 1:k]).centers == fit(; init = collect(1:k)).centers
         # The chunk size changes memory use, not the clustering.
         chunked = fit(; chunk_size = 100)
-        @test mean(assignments(chunked) .== assignments(base)) > 0.98
+        @test mean(chunked.assignments .== base.assignments) > 0.98
         @test chunked.centers ≈ base.centers rtol = 1.0e-3
         # Without balancing the sizes stay uneven; the bias alone balances,
         # the cap being a safeguard for the early steps.
-        @test size_spread(counts(fit(; u = 0, cap = false))) > 0.5
+        @test size_spread(fit(; u = 0, cap = false).counts) > 0.5
         uncapped = fit(; cap = false)
-        @test uncapped.cap_stats.steps == 0 && size_spread(counts(uncapped)) < 0.05
+        @test uncapped.cap_stats.steps == 0 && size_spread(uncapped.counts) < 0.05
         # The cap can be limited to one phase.
         @test fit(; cap_phase = :train).cap_stats.steps +
             fit(; cap_phase = :polish).cap_stats.steps == base.cap_stats.steps
         # A wide band leaves room: sizes inside it, less even than the exact band.
         band = fit(; lower_factor = 0.5, upper_factor = 2)
-        @test all(s -> 0.45 < s / (n / k) < 2.2, counts(band))
-        @test size_spread(counts(band)) > 0.3
+        @test all(s -> 0.45 < s / (n / k) < 2.2, band.counts)
+        @test size_spread(band.counts) > 0.3
         # Other revival settings balance as well.
-        @test size_spread(counts(fit(; donor_rule = :largest))) < 0.05
-        @test size_spread(counts(fit(; inplace_quantile = nothing))) < 0.05
+        @test size_spread(fit(; donor_rule = :largest).counts) < 0.05
+        @test size_spread(fit(; inplace_quantile = nothing).counts) < 0.05
         @test fit(; unused_threshold = 0).nsplits == 0
         # Training on a subset: the other points have no label.
         subset = fit(; max_points_per_centroid = 200)
         @test subset.recipe.n == 200k
-        @test count(>(0), assignments(subset)) == 200k == sum(counts(subset))
+        @test count(>(0), subset.assignments) == 200k == sum(subset.counts)
         # A single cluster, and as many clusters as points.
-        @test counts(fit(X, 1)) == [n]
-        @test sum(counts(fit(X[:, 1:40], 40))) == 40
+        @test fit(X, 1).counts == [n]
+        @test sum(fit(X[:, 1:40], 40).counts) == 40
 
         @test_throws ArgumentError emeans_balanced(X, 0)
         @test_throws ArgumentError emeans_balanced(X, n + 1)
@@ -431,14 +427,14 @@ end
             6, k, n; batch_size = batch, nepochs = 5, rng = MersenneTwister(3)
         )
         @test occursin("phase=:new", sprint(show, st))
-        @test_throws ArgumentError step!(st, X[:, 1:batch])         # before begin!
-        @test_throws DimensionMismatch begin!(st, X[:, 1:(k + 1)])
-        begin!(st, X[:, 1:k])
-        @test_throws ArgumentError begin!(st, X[:, 1:k])
-        @test_throws DimensionMismatch step!(st, X[1:5, 1:batch])
-        @test_throws ArgumentError step!(st, JLArray(X[:, 1:batch]))
-        @test_throws ArgumentError end_epoch!(st)  # the pass is not finished
-        @test_throws ArgumentError finalize!(st)
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])         # before start_training!
+        @test_throws DimensionMismatch start_training!(st, X[:, 1:(k + 1)])
+        start_training!(st, X[:, 1:k])
+        @test_throws ArgumentError start_training!(st, X[:, 1:k])
+        @test_throws DimensionMismatch train_on_batch!(st, X[1:5, 1:batch])
+        @test_throws ArgumentError train_on_batch!(st, JLArray(X[:, 1:batch]))
+        @test_throws ArgumentError finish_pass!(st)  # the pass is not finished
+        @test_throws ArgumentError finish_training!(st)
         recipe = st.recipe
         shuffle = MersenneTwister(4)
         frozen = nothing
@@ -447,15 +443,15 @@ end
             order = randperm(shuffle, n)
             for s in 1:(recipe.steps_per_pass)
                 left_over = st.cap_stats.left_over
-                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.step)[2])
-                labels = step!(st, X[:, order[((s - 1) * batch + 1):(s * batch)]])
+                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.progress.step)[2])
+                labels = train_on_batch!(st, X[:, order[((s - 1) * batch + 1):(s * batch)]])
                 # Unless a batch is reported as left over, the cap holds.
                 capped &=
                     st.cap_stats.left_over > left_over || maximum(sizes(labels)) <= cap
             end
             # The pass is complete.
-            epoch == 1 && @test_throws ArgumentError step!(st, X[:, 1:batch])
-            stat = end_epoch!(st)
+            epoch == 1 && @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])
+            stat = finish_pass!(st)
             epoch == 3 && (frozen = copy(st.centers))
             # The polish moves the bias, not the centroids.
             polished &= stat.phase === (epoch <= 3 ? :train : :polish)
@@ -463,13 +459,76 @@ end
         end
         @test capped
         @test polished
-        @test_throws ArgumentError end_epoch!(st)
-        @test_throws ArgumentError step!(st, X[:, 1:batch])  # all passes are complete
-        centers = finalize!(st)
-        @test centers == frozen && finalize!(st) === centers
+        @test_throws ArgumentError finish_pass!(st)
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])  # all passes are complete
+        centers = finish_training!(st)
+        @test centers == frozen && finish_training!(st) === centers
         @test any(!iszero, st.bias) && st.bias ≈ st.mu .- st.lam
-        @test_throws ArgumentError step!(st, X[:, 1:batch])         # finished
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])         # finished
         @test_throws ArgumentError BalancedEmeansState(6, k, n; eltype = Float16)
+    end
+
+    @testset "repair workspace" begin
+        chunk(st) = EMeans.chunk_length(st.repair_workspace)
+        # Small even when the main workspace is large, or given a large chunk.
+        st = BalancedEmeansState(6, k, n; batch_size = 8192, chunk_size = 8192)
+        @test EMeans.chunk_length(st.workspace) == 8192
+        @test chunk(st) == EMeans.REPAIR_CHUNK
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512)) == 512
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512, chunk_size = 100)) == 100
+        @test chunk(BalancedEmeansState(6, k, n; batch_size = 512, chunk_size = 8192)) == 512
+        for bs in (64, 512, 8192), cs in (1, 17, 512, 8192), cb in (1, 5, 4096)
+            s = BalancedEmeansState(
+                6, k, max(n, bs); batch_size = bs, chunk_size = cs, centroid_block = cb
+            )
+            @test chunk(s) <= EMeans.chunk_length(s.workspace)
+            @test chunk(s) <= s.recipe.batch_size
+            @test chunk(s) <= EMeans.REPAIR_CHUNK
+        end
+        # Its inner products stay within budget for many centroids.
+        wide = BalancedEmeansState(4, 5000, 20_000; batch_size = 1024)
+        @test chunk(wide) < 1024
+        @test length(wide.repair_workspace.gram) <= EMeans.REPAIR_GRAM_BUDGET
+        # None without repair rounds.
+        @test BalancedEmeansState(6, k, n; cap = false).repair_workspace === nothing
+        @test BalancedEmeansState(6, k, n; cap_rounds = 0).repair_workspace === nothing
+        r = emeans_balanced(X, k; nepochs = 4, cap_rounds = 0, rng = MersenneTwister(5))
+        @test r.cap_stats.rounds == 0 && sum(r.counts) == n
+    end
+
+    @testset "chunk sizes and hyperparameters" begin
+        # Different centroid_block values must give bit-identical results.
+        ref = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2)
+        for cb in (1, 5, k)
+            r = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2, centroid_block = cb)
+            @test r.centers == ref.centers
+            @test r.bias == ref.bias
+            @test r.assignments == ref.assignments
+            @test r.objective == ref.objective
+        end
+        # Different chunk_size values (smaller, equal, larger than batch_size).
+        for cs in (1, 17, 64, 512, 2048)
+            r = fit(; batch_size = 512, nepochs = 5, polish_epochs = 2, chunk_size = cs)
+            @test mean(r.assignments .== ref.assignments) > 0.98
+            @test r.centers ≈ ref.centers rtol = 1.0e-3
+            @test r.bias ≈ ref.bias rtol = 1.0e-3 atol = 1.0e-3
+        end
+        # Hyperparameter combinations with small chunk_size and centroid_block.
+        for kw in (
+                (; cap_rounds = 0),
+                (; cap_rounds = 3, chunk_size = 64, centroid_block = 5),
+                (; cap_anneal = false, polish_epochs = 0, chunk_size = 100),
+                (; cap_phase = :polish, chunk_size = 100),
+            )
+            r = fit(; batch_size = 512, nepochs = 4, kw...)
+            @test sum(r.counts) == n
+            @test all(isfinite, r.centers) && all(isfinite, r.bias)
+        end
+        # Kernel path with small chunk_size and centroid_block.
+        kr = fit(;
+            batch_size = 512, nepochs = 4, chunk_size = 64, centroid_block = 5, kernels = true
+        )
+        @test sum(kr.counts) == n && all(isfinite, kr.centers)
     end
 
     @testset "backends" begin
@@ -477,10 +536,10 @@ end
         # Several chunks per batch on a device, with repair rounds.
         device = fit(JLArray(X); chunk_size = 300)
         @test device.centers isa JLArray{Float32}
-        @test device.bias isa Vector{Float32} && assignments(device) isa Vector{Int}
+        @test device.bias isa Vector{Float32} && device.assignments isa Vector{Int}
         @test device.cap_stats.evicted > 0
         for other in (cpu_kernels, device)
-            @test mean(assignments(other) .== assignments(base)) > 0.98
+            @test mean(other.assignments .== base.assignments) > 0.98
             @test Array(other.centers) ≈ base.centers rtol = 1.0e-2
             @test other.bias ≈ base.bias rtol = 1.0e-2 atol = 1.0e-2
         end

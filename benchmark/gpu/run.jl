@@ -73,12 +73,8 @@ function stages(Device, data, m)
     # The stages queue their kernels: wait for them before stopping the clock.
     run_load(w, x) = () -> (load_points!(w, x, index, 1, m); sync())
     run_assign(w, c, cn) = () -> assign_block!(w, m, c, cn; second = true)
-    function run_product(w, c)
-        if w isa KernelWorkspace
-            return () -> (mul!(view(w.gram, 1:m, :), view(w.rows, :, 1:m)', c); sync())
-        end
-        return () -> (mul!(view(w.gram, :, 1:m), c', view(w.rows, :, 1:m)); sync())
-    end
+    # Both workspaces keep the inner products point-major: chunk × centroids.
+    run_product(w, c) = () -> (mul!(view(w.gram, 1:m, :), view(w.rows, :, 1:m)', c); sync())
     function run_accumulate(w, s, c, u)
         return () -> (accumulate_loaded!(w, m, s[1], s[2], s[3], c, u, s[4]); sync())
     end
