@@ -168,25 +168,25 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         X = X[:, randperm(MersenneTwister(8), n)]
         st = EmeansState(8, 30, n; backend = DEVICE.backend, rng = MersenneTwister(7))
         host = EmeansState(8, 30, n; rng = MersenneTwister(7))
-        begin!(st, X[:, 1:30])                       # host initial centroids are moved
-        begin!(host, X[:, 1:30])
-        @test_throws ArgumentError accumulate!(st, X[:, 1:10])      # batch on the host
-        @test_throws ArgumentError accumulate!(host, DEVICE.array(X[:, 1:10]))
+        start_training!(st, X[:, 1:30])                       # host initial centroids are moved
+        start_training!(host, X[:, 1:30])
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(st, X[:, 1:10])      # batch on the host
+        @test_throws ArgumentError assign_batch_and_accumulate_statistics!(host, DEVICE.array(X[:, 1:10]))
         batch_size = st.recipe.batch_size
         same_labels = true
         for rows in st.recipe.epoch_rows
             for first in 1:batch_size:rows
                 columns = first:min(first + batch_size - 1, rows)
                 same_labels &=
-                    step!(st, DEVICE.array(X[:, columns])) == step!(host, X[:, columns])
+                    train_on_batch!(st, DEVICE.array(X[:, columns])) == train_on_batch!(host, X[:, columns])
             end
-            end_epoch!(st)
-            end_epoch!(host)
+            finish_pass!(st)
+            finish_pass!(host)
         end
         @test same_labels
-        @test finalize!(st) isa DeviceArray{Float32}
-        @test Array(finalize!(st)) ≈ finalize!(host) rtol = 1.0e-4
-        @test st.nsplits == host.nsplits
+        @test finish_training!(st) isa DeviceArray{Float32}
+        @test Array(finish_training!(st)) ≈ finish_training!(host) rtol = 1.0e-4
+        @test st.progress.nsplits == host.progress.nsplits
     end
 
     @testset "accumulate against the host, axes=$axes removal=$removal" for (

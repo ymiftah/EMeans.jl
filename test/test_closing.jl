@@ -2,14 +2,14 @@
 # revivals. The Python tests reach it only through full runs (the closing
 # means of test_fractional_epochs_...); here each rule is checked on a
 # hand-built pass.
-using EMeans: Handover, handover_finish!
+using EMeans: Handover, repair_labels_of_clusters_revived_in_last_pass!
 
 "A one-pass state in dimension 1 whose pass is over, ready for the handover."
 function closing_state(centers::Vector{Float64}, n::Integer)
     k = length(centers)
     st = EmeansState(1, k, n; nepochs = 1, batch_size = n, eltype = Float64)
-    begin!(st, reshape(centers, 1, k))
-    st.epoch = 2                      # the single pass is finished
+    start_training!(st, reshape(centers, 1, k))
+    st.progress.epoch = 2                      # the single pass is finished
     return st
 end
 
@@ -40,13 +40,13 @@ end
             second[order[p]] = runner[p]
         end
         st = closing_state([0.0, 10.0, 20.0, 30.0], 9)
-        st.handover = Handover(9, [7, 0, 4, 0], [(4, 7, 1), (2, 4, 3)])
-        handled = handover_finish!(st, X, order, 9, labels, second)
+        st.progress.handover = Handover(9, [7, 0, 4, 0], [(4, 7, 1), (2, 4, 3)])
+        handled = repair_labels_of_clusters_revived_in_last_pass!(st, X, order, 9, labels, second)
         @test handled == (second = 1, searched = 2, twins = 2)
         @test [labels[order[p]] for p in 1:9] == now
-        @test st.handover === nothing
+        @test st.progress.handover === nothing
         @test st.pass_counts == [count(==(j), now) for j in 1:4]
-        @test vec(finalize!(st)) ≈ [mean(xs[now .== j]) for j in 1:4]
+        @test vec(finish_training!(st)) ≈ [mean(xs[now .== j]) for j in 1:4]
     end
 
     @testset "a new centroid that moved again takes no twin" begin
@@ -58,8 +58,8 @@ end
         X = reshape(copy(xs), 1, 6)
         labels = copy(was)
         st = closing_state([0.0, 10.0, 20.0, 30.0], 6)
-        st.handover = Handover(6, [0, 0, 5, 0], [(2, 2, 3), (4, 5, 3)])
-        handled = handover_finish!(st, X, order, 6, labels, zeros(Int32, 6))
+        st.progress.handover = Handover(6, [0, 0, 5, 0], [(2, 2, 3), (4, 5, 3)])
+        handled = repair_labels_of_clusters_revived_in_last_pass!(st, X, order, 6, labels, zeros(Int32, 6))
         @test labels[1:2] == [2, 2]              # 19 would have gone to 20
         @test labels[3:6] == [4, 4, 4, 3]        # donor 4's points are nearer 30
         @test handled == (second = 0, searched = 0, twins = 0)
@@ -71,8 +71,8 @@ end
         X = reshape(xs[[2, 1, 3]], 1, 3)          # X[:, order[p]] == xs[p]
         labels = [2, 3, 0]                        # point 3 was never assigned
         st = closing_state([0.0, 10.0, 20.0], 3)
-        st.handover = Handover(2, [0, 0, 2], [(2, 2, 3)])
-        handover_finish!(st, X, order, 2, labels, Int32[0, 2, 0])
+        st.progress.handover = Handover(2, [0, 0, 2], [(2, 2, 3)])
+        repair_labels_of_clusters_revived_in_last_pass!(st, X, order, 2, labels, Int32[0, 2, 0])
         @test labels[3] == 0
         @test labels[order[1]] == 2               # position 1: stale, runner-up 2
         @test labels[order[2]] == 3               # position 2: donor's point, nearer 20
@@ -82,14 +82,14 @@ end
     @testset "no revival in the last pass leaves everything in place" begin
         st = closing_state([0.0, 10.0], 4)
         st.pass_counts .= [3.0, 1.0]
-        st.pass_sums .= [3.0 9.0]
-        st.handover = Handover(4)
+        st.progress.pass_sums .= [3.0 9.0]
+        st.progress.handover = Handover(4)
         labels = [1, 1, 1, 2]
-        handled = handover_finish!(st, zeros(1, 4), 1:4, 4, labels, zeros(Int32, 4))
+        handled = repair_labels_of_clusters_revived_in_last_pass!(st, zeros(1, 4), 1:4, 4, labels, zeros(Int32, 4))
         @test handled == (second = 0, searched = 0, twins = 0)
         @test labels == [1, 1, 1, 2]
         @test st.pass_counts == [3.0, 1.0]
-        @test st.pass_sums == [3.0 9.0]
+        @test st.progress.pass_sums == [3.0 9.0]
     end
 
     @testset "invariants after training with last-pass revivals" begin

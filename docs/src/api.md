@@ -35,12 +35,13 @@ BalancedRecipe
 ```@docs
 EmeansState
 BalancedEmeansState
-EMeans.begin!
-EMeans.accumulate!
-EMeans.update!
-EMeans.step!
-EMeans.end_epoch!
-EMeans.finalize!
+start_training!
+train_on_batch!
+finish_pass!
+finish_training!
+assign_batch_and_accumulate_statistics!
+move_centroids_toward_batch_means!
+revive_underused_clusters_when_due!
 BatchStats
 ```
 

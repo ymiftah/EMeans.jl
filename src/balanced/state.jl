@@ -44,6 +44,28 @@ mutable struct CapStats
 end
 
 """
+The part of a [`BalancedEmeansState`](@ref) that is reassigned as a run
+advances. Everything else in the state is bound once; its arrays are updated
+in place.
+"""
+mutable struct BalancedProgress
+    phase::Symbol                   # :new, :running or :done
+    step::Int
+    epoch::Int
+    epoch_points::Int
+    start_time::Float64
+    objective::Float64              # total of the current pass
+    distance_scale::Float64         # NaN until the first batch sets the scale
+    # Revivals.
+    nsplits::Int
+    ninplace::Int
+    splits_before::Int
+    inplace_before::Int
+end
+
+BalancedProgress() = BalancedProgress(:new, 0, 1, 0, 0.0, 0.0, NaN, 0, 0, 0, 0)
+
+"""
     BalancedEmeansState(d, k, n; kwargs...)
 
 State of one balanced e-means run over `n` points of dimension `d` and `k`
@@ -52,14 +74,14 @@ data fits in memory.
 
 ```julia
 st = BalancedEmeansState(d, k, n)
-begin!(st, initial_centers)                 # d×k
+start_training!(st, initial_centers)                 # d×k
 for pass in 1:st.recipe.nepochs
     for _ in 1:st.recipe.steps_per_pass
-        labels = step!(st, batch)           # d×batch_size, a fresh batch
+        labels = train_on_batch!(st, batch)           # d×batch_size, a fresh batch
     end
-    end_epoch!(st)
+    finish_pass!(st)
 end
-centers = finalize!(st)
+centers = finish_training!(st)
 st.bias                                     # the bias of each cluster
 ```
 
@@ -71,7 +93,7 @@ fresh random order; the points left over are skipped.
 The keywords are the settings of [`emeans_balanced`](@ref), plus `eltype`,
 `backend` and `kernels` as in [`EmeansState`](@ref).
 """
-mutable struct BalancedEmeansState{
+struct BalancedEmeansState{
         T <: AbstractFloat,
         A <: AbstractFloat,
         R <: AbstractRNG,
@@ -82,48 +104,38 @@ mutable struct BalancedEmeansState{
         VA <: AbstractVector{A},
         W <: AbstractWorkspace{T},
     }
-    const recipe::BalancedRecipe
-    const rng::R
-    const backend::B
+    recipe::BalancedRecipe
+    rng::R
+    backend::B
     # Model: positions and masses on the backend, bias on the host.
-    const centers::M
-    const usage::V
-    const bias::Vector{T}
-    const lam::Vector{T}
-    const mu::Vector{T}
-    distance_scale::Float64         # NaN until the first batch sets the scale
+    centers::M
+    usage::V
+    bias::Vector{T}
+    lam::Vector{T}
+    mu::Vector{T}
     # Statistics of the batch.
-    const batch_sums::MA
-    const batch_counts::VA
-    const center_norms::V           # ‖c_j‖² + max(b) − b_j, or +Inf when masked
-    const host_norms::Vector{T}
+    batch_sums::MA
+    batch_counts::VA
+    center_norms::V           # ‖c_j‖² + max(b) − b_j, or +Inf when masked
+    host_norms::Vector{T}
     # Labels and scores of the batch, on the host.
-    const codes::Vector{Int}
-    const second::Vector{Int}
-    const score::Vector{T}
-    const second_score::Vector{T}
-    const arrived::Vector{Bool}
-    const full::Vector{Bool}
+    codes::Vector{Int}
+    second::Vector{Int}
+    score::Vector{T}
+    second_score::Vector{T}
+    arrived::Vector{Bool}
+    full::Vector{Bool}
     # Totals of the current pass.
-    const pass_counts::Vector{Int}
-    objective::Float64
-    # Progress.
-    phase::Symbol                   # :new, :running or :done
-    step::Int
-    epoch::Int
-    epoch_points::Int
-    nsplits::Int
-    ninplace::Int
-    splits_before::Int
-    inplace_before::Int
-    start_time::Float64
-    const stats::Vector{BalancedEpochStats}
-    const cap_stats::CapStats
-    const cap_ws::CapWorkspace{T}
-    const workspace::W
+    pass_counts::Vector{Int}
+    stats::Vector{BalancedEpochStats}
+    cap_stats::CapStats
+    cap_ws::CapWorkspace{T}
+    workspace::W
     # The repair rounds search here, so `workspace` keeps the batch loaded;
     # `nothing` when the cap has no repair round.
-    const repair_workspace::Union{Nothing, W}
+    repair_workspace::Union{Nothing, W}
+    # Counters and totals: the only part that is reassigned.
+    progress::BalancedProgress
 end
 
 """
@@ -197,7 +209,6 @@ function BalancedEmeansState(
         zeros(T, k),
         zeros(T, k),
         zeros(T, k),
-        NaN,
         batch_sums,
         batch_counts,
         KA.zeros(backend, T, k),
@@ -209,16 +220,6 @@ function BalancedEmeansState(
         zeros(Bool, batch),
         zeros(Bool, k),
         zeros(Int, k),
-        0.0,
-        :new,
-        0,
-        1,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0.0,
         BalancedEpochStats[],
         CapStats(0, 0, 0, 0, 0),
         CapWorkspace{T}(
@@ -226,6 +227,7 @@ function BalancedEmeansState(
         ),
         workspace,
         repair_workspace,
+        BalancedProgress(),
     )
 end
 
@@ -234,33 +236,33 @@ Base.eltype(::BalancedEmeansState{T}) where {T} = T
 function Base.show(io::IO, st::BalancedEmeansState{T}) where {T}
     r = st.recipe
     return print(
-        io, "BalancedEmeansState{$T}(d=$(r.d), k=$(r.k), n=$(r.n), phase=:$(st.phase))"
+        io, "BalancedEmeansState{$T}(d=$(r.d), k=$(r.k), n=$(r.n), phase=:$(st.progress.phase))"
     )
 end
 
 function require_running(st::BalancedEmeansState)
-    st.phase === :running && return nothing
-    st.phase === :new && throw(ArgumentError("call begin! before training"))
+    st.progress.phase === :running && return nothing
+    st.progress.phase === :new && throw(ArgumentError("call start_training! before training"))
     return throw(ArgumentError("this run is finished; create a new BalancedEmeansState"))
 end
 
-function start_epoch!(st::BalancedEmeansState)
-    st.epoch_points = 0
-    st.splits_before = st.nsplits
-    st.inplace_before = st.ninplace
+function reset_totals_for_new_pass!(st::BalancedEmeansState)
+    st.progress.epoch_points = 0
+    st.progress.splits_before = st.progress.nsplits
+    st.progress.inplace_before = st.progress.ninplace
     fill!(st.pass_counts, 0)
-    st.objective = 0.0
+    st.progress.objective = 0.0
     return nothing
 end
 
 """
-    begin!(st::BalancedEmeansState, initial_centers)
+    start_training!(st::BalancedEmeansState, initial_centers)
 
 Copy the `d×k` initial centroids into `st` and start the run.
 """
-function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real})
-    st.phase === :new ||
-        throw(ArgumentError("begin! was already called; create a new BalancedEmeansState"))
+function start_training!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real})
+    st.progress.phase === :new ||
+        throw(ArgumentError("start_training! was already called; create a new BalancedEmeansState"))
     size(initial_centers) == size(st.centers) || throw(
         DimensionMismatch(
             "initial centroids have size $(size(initial_centers)), " *
@@ -268,9 +270,9 @@ function begin!(st::BalancedEmeansState, initial_centers::AbstractMatrix{<:Real}
         ),
     )
     copyto!(st.centers, centers_on(st.backend, eltype(st), initial_centers))
-    st.phase = :running
-    start_epoch!(st)
-    st.start_time = time()
+    st.progress.phase = :running
+    reset_totals_for_new_pass!(st)
+    st.progress.start_time = time()
     return st
 end
 
@@ -306,12 +308,12 @@ function biased_norms!(st::BalancedEmeansState{T}) where {T}
 end
 
 """
-    step!(st::BalancedEmeansState, X) -> labels
+    train_on_batch!(st::BalancedEmeansState, X) -> labels
 
 Train on one batch of exactly `st.recipe.batch_size` points, the columns of
 `X`. Returns the cluster each point was given to, after the capacity cap.
 """
-function step!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
+function train_on_batch!(st::BalancedEmeansState, X::AbstractMatrix{<:Real})
     X = one_based(X)
     size(X, 1) == st.recipe.d ||
         throw(DimensionMismatch("X has dimension $(size(X, 1)), expected $(st.recipe.d)"))
@@ -335,17 +337,17 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
     require_running(st)
     recipe = st.recipe
     batch, k = recipe.batch_size, recipe.k
-    st.epoch <= recipe.nepochs ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
-    st.epoch_points < recipe.pass_rows ||
-        throw(ArgumentError("the pass is complete; call end_epoch!"))
+    st.progress.epoch <= recipe.nepochs ||
+        throw(ArgumentError("all passes are complete; call finish_training!"))
+    st.progress.epoch_points < recipe.pass_rows ||
+        throw(ArgumentError("the pass is complete; call finish_pass!"))
     length(index) == batch || throw(
         ArgumentError(
             "a batch needs exactly $batch points, got $(length(index)): the " *
                 "capacity cap ranks whole batches",
         ),
     )
-    training, scale, alpha = balanced_schedule(recipe, st.step)
+    training, scale, alpha = balanced_schedule(recipe, st.progress.step)
     shift = biased_norms!(st)
     capping = cap_active(recipe, training)
     cap = if capping
@@ -412,20 +414,20 @@ function train_batch!(st::BalancedEmeansState{T}, X::AbstractMatrix, index) wher
                 tally = false,
             )
         end
-        if recipe.unused_threshold > 0 && (st.step + 1) % CHECK_UNUSED_EVERY == 0
+        if recipe.unused_threshold > 0 && (st.progress.step + 1) % CHECK_UNUSED_EVERY == 0
             revive!(st)
         end
     end
     bias_step!(st, counts, objective / batch, scale, training)
-    st.objective += objective
+    st.progress.objective += objective
     st.pass_counts .+= counts
     if training
         ema_update!(
             ws, st.centers, st.usage, st.batch_sums, st.batch_counts, alpha; zero_batch = true
         )
     end
-    st.step += 1
-    st.epoch_points += batch
+    st.progress.step += 1
+    st.progress.epoch_points += batch
     return codes
 end
 
@@ -504,13 +506,13 @@ function bias_step!(
         training::Bool,
     )
     recipe = st.recipe
-    previous = st.distance_scale
+    previous = st.progress.distance_scale
     distance_scale = if isnan(previous)
         batch_mean
     else
         previous * (1 - DISTANCE_SCALE_RATE) + batch_mean * DISTANCE_SCALE_RATE
     end
-    st.distance_scale = distance_scale
+    st.progress.distance_scale = distance_scale
     u = training ? recipe.u : recipe.polish_u
     eta = u * distance_scale * scale
     band_step!(
@@ -538,7 +540,7 @@ function revive!(st::BalancedEmeansState{T}) where {T}
         st.mu[j] = max(plan.reference, zero(T))
         st.bias[j] = plan.reference
     end
-    st.ninplace += length(plan.inplace)
+    st.progress.ninplace += length(plan.inplace)
     donors, targets = plan.donors, plan.targets
     if !isempty(donors)
         columns = convert(Matrix{T}, host_array(st.centers[:, donors]))
@@ -551,51 +553,51 @@ function revive!(st::BalancedEmeansState{T}) where {T}
             usage[j] = half
             st.bias[j], st.lam[j], st.mu[j] = st.bias[l], st.lam[l], st.mu[l]
         end
-        st.nsplits += length(donors)
+        st.progress.nsplits += length(donors)
     end
     usage === st.usage || copyto!(st.usage, usage)
     return length(plan.inplace) + length(donors)
 end
 
 """
-    end_epoch!(st::BalancedEmeansState) -> BalancedEpochStats
+    finish_pass!(st::BalancedEmeansState) -> BalancedEpochStats
 
 Finish a pass once all its batches were supplied, and record its statistics.
 """
-function end_epoch!(st::BalancedEmeansState)
+function finish_pass!(st::BalancedEmeansState)
     require_running(st)
     recipe = st.recipe
-    st.epoch <= recipe.nepochs ||
-        throw(ArgumentError("all passes are complete; call finalize!"))
+    st.progress.epoch <= recipe.nepochs ||
+        throw(ArgumentError("all passes are complete; call finish_training!"))
     rows = recipe.pass_rows
-    st.epoch_points == rows ||
-        throw(ArgumentError("the pass received $(st.epoch_points) points, expected $rows"))
+    st.progress.epoch_points == rows ||
+        throw(ArgumentError("the pass received $(st.progress.epoch_points) points, expected $rows"))
     imbalance = recipe.k * sum(abs2 ∘ Float64, st.pass_counts) / Float64(rows)^2
     stat = BalancedEpochStats(
-        st.objective,
-        time() - st.start_time,
+        st.progress.objective,
+        time() - st.progress.start_time,
         imbalance,
-        st.nsplits - st.splits_before,
-        st.ninplace - st.inplace_before,
-        st.epoch <= recipe.train_epochs ? :train : :polish,
+        st.progress.nsplits - st.progress.splits_before,
+        st.progress.ninplace - st.progress.inplace_before,
+        st.progress.epoch <= recipe.train_epochs ? :train : :polish,
     )
     push!(st.stats, stat)
-    st.epoch += 1
-    st.epoch <= recipe.nepochs && start_epoch!(st)
+    st.progress.epoch += 1
+    st.progress.epoch <= recipe.nepochs && reset_totals_for_new_pass!(st)
     return stat
 end
 
 """
-    finalize!(st::BalancedEmeansState) -> AbstractMatrix
+    finish_training!(st::BalancedEmeansState) -> AbstractMatrix
 
 Finish the run and return the `d×k` centroids: the moving averages as they
 are (balanced training takes no closing mean).
 """
-function finalize!(st::BalancedEmeansState)
-    st.phase === :done && return st.centers
+function finish_training!(st::BalancedEmeansState)
+    st.progress.phase === :done && return st.centers
     require_running(st)
-    st.epoch > st.recipe.nepochs ||
-        throw(ArgumentError("finalize! needs every pass finished by end_epoch!"))
-    st.phase = :done
+    st.progress.epoch > st.recipe.nepochs ||
+        throw(ArgumentError("finish_training! needs every pass finished by finish_pass!"))
+    st.progress.phase = :done
     return st.centers
 end

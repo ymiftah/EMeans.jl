@@ -61,10 +61,10 @@ end
 
 "Run the single batch of a one-pass state and finish it."
 function one_batch!(st, init, X)
-    begin!(st, init)
-    labels = step!(st, X)
-    end_epoch!(st)
-    finalize!(st)
+    start_training!(st, init)
+    labels = train_on_batch!(st, X)
+    finish_pass!(st)
+    finish_training!(st)
     return labels
 end
 
@@ -153,7 +153,7 @@ end
             cap = false,
             unused_threshold = 0,
         )
-        begin!(st, Float32[0 100])
+        start_training!(st, Float32[0 100])
         EMeans.train_batch!(st, points, 1:m)
         @test st.centers == Float32[1 99]
         @test st.bias == Float32[-1 / half, 1 / half]
@@ -161,8 +161,8 @@ end
 
     @testset "partial batches are refused" begin
         st = BalancedEmeansState(1, 2, 4; nepochs = 1, polish_epochs = 0, batch_size = 4)
-        begin!(st, Float32[0 4])
-        @test_throws ArgumentError step!(st, zeros(Float32, 1, 3))
+        start_training!(st, Float32[0 4])
+        @test_throws ArgumentError train_on_batch!(st, zeros(Float32, 1, 3))
     end
 
     @testset "recipe" begin
@@ -288,7 +288,7 @@ end
             donor_rule = :largest,
             backend = KernelAbstractions.get_backend(to_device(zeros(1))),
         )
-        begin!(st, repeat(Float32[1 2 3 4]; inner = (6, 1)))
+        start_training!(st, repeat(Float32[1 2 3 4]; inner = (6, 1)))
         copyto!(st.usage, Float32[8, 0.001, 4, 0.002])
         st.bias .= Float32[1, -3, 2, 5]
         st.lam .= Float32[0, 3, 0, 0]
@@ -296,7 +296,7 @@ end
         # Live biases 1 and 2: the reference is 1. Cluster 2 is below it and
         # is revived in place; cluster 4 takes a split of cluster 1.
         @test EMeans.revive!(st) == 2
-        @test (st.ninplace, st.nsplits) == (1, 1)
+        @test (st.progress.ninplace, st.progress.nsplits) == (1, 1)
         @test Array(st.usage) ≈ Float32[4, (8 + 0.001f0 + 4 + 0.002f0) / 4, 4, 4]
         @test (st.bias, st.lam, st.mu) ==
             (Float32[1, 1, 2, 1], Float32[0, 0, 0, 0], Float32[1, 1, 2, 1])
@@ -420,14 +420,14 @@ end
             6, k, n; batch_size = batch, nepochs = 5, rng = MersenneTwister(3)
         )
         @test occursin("phase=:new", sprint(show, st))
-        @test_throws ArgumentError step!(st, X[:, 1:batch])         # before begin!
-        @test_throws DimensionMismatch begin!(st, X[:, 1:(k + 1)])
-        begin!(st, X[:, 1:k])
-        @test_throws ArgumentError begin!(st, X[:, 1:k])
-        @test_throws DimensionMismatch step!(st, X[1:5, 1:batch])
-        @test_throws ArgumentError step!(st, JLArray(X[:, 1:batch]))
-        @test_throws ArgumentError end_epoch!(st)  # the pass is not finished
-        @test_throws ArgumentError finalize!(st)
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])         # before start_training!
+        @test_throws DimensionMismatch start_training!(st, X[:, 1:(k + 1)])
+        start_training!(st, X[:, 1:k])
+        @test_throws ArgumentError start_training!(st, X[:, 1:k])
+        @test_throws DimensionMismatch train_on_batch!(st, X[1:5, 1:batch])
+        @test_throws ArgumentError train_on_batch!(st, JLArray(X[:, 1:batch]))
+        @test_throws ArgumentError finish_pass!(st)  # the pass is not finished
+        @test_throws ArgumentError finish_training!(st)
         recipe = st.recipe
         shuffle = MersenneTwister(4)
         frozen = nothing
@@ -436,15 +436,15 @@ end
             order = randperm(shuffle, n)
             for s in 1:(recipe.steps_per_pass)
                 left_over = st.cap_stats.left_over
-                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.step)[2])
-                labels = step!(st, X[:, order[((s - 1) * batch + 1):(s * batch)]])
+                cap = cap_rows(batch, k, 2.0, balanced_schedule(recipe, st.progress.step)[2])
+                labels = train_on_batch!(st, X[:, order[((s - 1) * batch + 1):(s * batch)]])
                 # Unless a batch is reported as left over, the cap holds.
                 capped &=
                     st.cap_stats.left_over > left_over || maximum(sizes(labels)) <= cap
             end
             # The pass is complete.
-            epoch == 1 && @test_throws ArgumentError step!(st, X[:, 1:batch])
-            stat = end_epoch!(st)
+            epoch == 1 && @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])
+            stat = finish_pass!(st)
             epoch == 3 && (frozen = copy(st.centers))
             # The polish moves the bias, not the centroids.
             polished &= stat.phase === (epoch <= 3 ? :train : :polish)
@@ -452,12 +452,12 @@ end
         end
         @test capped
         @test polished
-        @test_throws ArgumentError end_epoch!(st)
-        @test_throws ArgumentError step!(st, X[:, 1:batch])  # all passes are complete
-        centers = finalize!(st)
-        @test centers == frozen && finalize!(st) === centers
+        @test_throws ArgumentError finish_pass!(st)
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])  # all passes are complete
+        centers = finish_training!(st)
+        @test centers == frozen && finish_training!(st) === centers
         @test any(!iszero, st.bias) && st.bias ≈ st.mu .- st.lam
-        @test_throws ArgumentError step!(st, X[:, 1:batch])         # finished
+        @test_throws ArgumentError train_on_batch!(st, X[:, 1:batch])         # finished
         @test_throws ArgumentError BalancedEmeansState(6, k, n; eltype = Float16)
     end
 

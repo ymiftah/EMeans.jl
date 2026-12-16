@@ -1,5 +1,5 @@
 # Helpers shared by the test suite and by the device suites in test/metal and test/cuda.
-using EMeans: Recipe, begin!, accumulate!, update!, step!, end_epoch!, finalize!
+using EMeans: Recipe
 using LinearAlgebra: norm
 using Random
 using Statistics: mean, std
