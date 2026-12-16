@@ -123,14 +123,14 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         others = T === Float32 ? (device, run(data; kernels = true)) : (device,)
         rtol = T === Float32 ? 1.0e-4 : 1.0e-10
         for other in others
-            @test assignments(other) == assignments(host)
-            @test (counts(other), other.nsplits) == (counts(host), host.nsplits)
+            @test other.assignments == host.assignments
+            @test (other.counts, other.nsplits) == (host.counts, host.nsplits)
             @test isapprox(Array(other.centers), host.centers; rtol)
             @test isapprox(other.objective, host.objective; rtol)
         end
         if revival === :cost && nepochs == 1
-            @test sum(counts(device)) == n
-            @test is_mean_of_members(device.centers, data, assignments(device))
+            @test sum(device.counts) == n
+            @test is_mean_of_members(device.centers, data, device.assignments)
         end
     end
 
@@ -151,13 +151,10 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         # Across 25 Float32 revivals, a 1-ULP GEMM rounding difference between
         # cuBLAS and OpenBLAS can permute tied cluster IDs; compare the trained
         # mask, sorted counts, and objective.
-        @test iszero.(assignments(subset)) == iszero.(assignments(host_subset))
-        @test sort(counts(subset)) == sort(counts(host_subset))
+        @test iszero.(subset.assignments) == iszero.(host_subset.assignments)
+        @test sort(subset.counts) == sort(host_subset.counts)
         @test subset.objective ≈ host_subset.objective rtol = 1.0e-4
         @test assign(by_index, Xd)[1] isa DeviceArray{Int}
-        km = KmeansResult(by_index, Xd)
-        @test km.centers isa Matrix{Float32}
-        @test km.totalcost ≈ sum(Float64, assign(by_index, X)[2]) rtol = 1.0e-2
         bad = copy(X)
         bad[1, 1] = NaN32
         @test_throws ArgumentError emeans(DEVICE.array(bad), 30; init = collect(2:31))
@@ -246,7 +243,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         host = emeans_balanced(B, k; nepochs = 6, rng = MersenneTwister(1))
         device = emeans_balanced(DEVICE.array(B), k; nepochs = 6, rng = MersenneTwister(1))
         @test device.centers isa DeviceArray{Float32}
-        @test mean(assignments(device) .== assignments(host)) > 0.98
+        @test mean(device.assignments .== host.assignments) > 0.98
         @test Array(device.centers) ≈ host.centers rtol = 1.0e-2
         @test device.bias ≈ host.bias rtol = 1.0e-2 atol = 1.0e-2
 
@@ -255,7 +252,7 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         host = emeans(B, k; kwargs...)
         kwargs = (; init, spherical = true, nepochs = 2, rng = MersenneTwister(2))
         device = emeans(DEVICE.array(B), k; kwargs...)
-        @test assignments(device) == assignments(host)
+        @test device.assignments == host.assignments
         @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
         @test device.objective ≈ host.objective rtol = 1.0e-4
         sim, hsim = assign(device, DEVICE.array(B)), assign(host, B)
@@ -266,13 +263,13 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             DEVICE.array(B), k; init, spherical = true, nepochs = 2, centroid_block = 5,
             rng = MersenneTwister(2),
         )
-        @test assignments(tiled_sph) == assignments(host)
+        @test tiled_sph.assignments == host.assignments
         @test Array(tiled_sph.centers) ≈ host.centers rtol = 1.0e-4
         host_euc = emeans(B, k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3))
         tiled_euc = emeans(
             DEVICE.array(B), k; init, nepochs = 1, centroid_block = 5, rng = MersenneTwister(3)
         )
-        @test assignments(tiled_euc) == assignments(host_euc)
+        @test tiled_euc.assignments == host_euc.assignments
         @test Array(tiled_euc.centers) ≈ host_euc.centers rtol = 1.0e-4
     end
 

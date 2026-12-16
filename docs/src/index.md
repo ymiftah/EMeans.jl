@@ -5,7 +5,7 @@ layout: home
 hero:
   name: "EMeans.jl"
   text: "Outperforming k-means in one-tenth the epochs"
-  tagline: Julia port of e-means with CPU/GPU support and Clustering.jl integration.
+  tagline: Julia port of e-means with CPU/GPU support and optional Clustering.jl integration.
   image:
     src: /logo.svg
     alt: EMeans.jl
@@ -28,7 +28,7 @@ features:
     details: Standard, spherical, balanced, IVF-Flat, and streaming examples in Julia.
     link: /guide
   - title: Julia Specifics
-    details: Column-major layout, Clustering.jl interop, GPU arrays via KernelAbstractions.jl, and precision notes.
+    details: Column-major layout, optional Clustering.jl interop, GPU arrays via KernelAbstractions.jl, and precision notes.
     link: /julia
   - title: Benchmarks
     details: CPU and CUDA timings against Clustering.jl and faiss.

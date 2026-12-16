@@ -5,15 +5,19 @@ This page covers conventions and features specific to the Julia implementation. 
 ## Data layout and indexing
 
 - **Column-major `d × n` matrices:** Unlike NumPy/faiss (`n × d` row-major), points are the **columns** of a `d × n` matrix and centroids are `d × k`, matching [Clustering.jl](https://github.com/JuliaStats/Clustering.jl).
-- **1-based labels:** Cluster labels are `1:k`. Points not visited during the final pass (for example, when `max_points_per_centroid` subsamples the dataset or `nepochs < 1`) have label `0` in `assignments(r)`.
+- **1-based labels:** Cluster labels are `1:k`. Points not visited during the final pass (for example, when `max_points_per_centroid` subsamples the dataset or `nepochs < 1`) have label `0` in `r.assignments`.
 
 ## `Clustering.jl` integration
 
-Both [`EmeansResult`](@ref) and [`BalancedEmeansResult`](@ref) subtype `Clustering.ClusteringResult`, and EMeans.jl re-exports `assignments`, `counts`, `wcounts`, `nclusters`, and `KmeansResult`:
+EMeans.jl does not depend on [Clustering.jl](https://github.com/JuliaStats/Clustering.jl). The results are plain structs, read through their fields (`r.centers`, `r.assignments`, `r.counts`), and `:rand` and `:kmpp` seeding are built in. When Clustering.jl is loaded as well, a package extension adds:
 
-- **`assignments(r)` vs `assign(r, X)`:** `assignments(r)` returns the labels recorded during the final pass at no extra cost (while centroids are still moving). Call [`assign`](@ref)`(r, X)` for exact nearest-centroid labels against the final `r.centers`.
-- **Initialization (`init`):** Accepts `:rand` (default), `:kmpp`, `:kmcen`, any `Clustering.SeedingAlgorithm`, a vector of `k` column indices, or a `d × k` initial centroid matrix.
+- **Accessors:** `assignments`, `counts`, `wcounts` and `nclusters` work on [`EmeansResult`](@ref) and [`BalancedEmeansResult`](@ref).
+- **Initialization (`init`):** besides `:rand` (default), `:kmpp`, a vector of `k` column indices, or a `d × k` initial centroid matrix, `init` accepts `:kmcen` and any `Clustering.SeedingAlgorithm`.
 - **Interoperability:** Convert an [`EmeansResult`](@ref) to a standard `Clustering.KmeansResult` with `KmeansResult(r, X)`.
+
+The results are not `Clustering.ClusteringResult`s, so pass the labels to the functions of Clustering.jl that compare or score clusterings, for example `randindex(r.assignments, truth)`.
+
+**`r.assignments` vs `assign(r, X)`:** `r.assignments` holds the labels recorded during the final pass at no extra cost (while centroids are still moving). Call [`assign`](@ref)`(r, X)` for exact nearest-centroid labels against the final `r.centers`.
 
 ## Element types and precision
 
@@ -35,7 +39,7 @@ labels, distances = assign(r, Xg)     # stays on device (CuArrays)
 ```
 
 - **No implicit transfers:** Training runs where `X` lives, and `r.centers` stays on that device.
-- **GPU initialization:** Use `init=:rand` (default), column indices, or a `d × k` centroid matrix (CPU `Clustering.jl` seeding algorithms like `:kmpp` do not run on GPU arrays).
+- **GPU initialization:** Use `init=:rand` (default), `:kmpp`, column indices, or a `d × k` centroid matrix. `:kmpp` computes its distances on the device and copies them to the host once per centroid; the seeding algorithms of `Clustering.jl` index the data one element at a time and are not suited to GPU arrays.
 - **Streaming on GPU:** Pass `backend=KernelAbstractions.get_backend(sample_gpu_array)` to [`EmeansState`](@ref) or [`BalancedEmeansState`](@ref), then feed batches on that device.
 - **`IndexIVFFlat` on GPU:** [`IndexIVFFlat`](@ref) builds and queries on whichever backend the centroids live on.
 

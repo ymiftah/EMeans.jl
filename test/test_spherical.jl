@@ -67,12 +67,12 @@ using JLArrays: JLArray
 
     @testset "emeans" begin
         r = emeans(X, 15; spherical = true, rng = MersenneTwister(1))
-        labels = assignments(r)
+        labels = r.assignments
         @test r.spherical
         @test all(c -> isapprox(norm(c), 1; atol = 1.0e-5), eachcol(r.centers))
         # Closing: each centroid is the direction of the mean of its points.
         @test is_mean_of_members(r.centers, X, labels; direction = true)
-        @test counts(r) == [count(==(j), labels) for j in 1:15]
+        @test r.counts == [count(==(j), labels) for j in 1:15]
         # `assign` on the result returns similarities; for unit vectors the
         # cost 2 − 2⟨x, c⟩ is the squared distance.
         similarity = assign(r, X)[2]
@@ -91,7 +91,7 @@ using JLArrays: JLArray
             device = emeans(JLArray(X), 15; rng = MersenneTwister(2), kwargs...)
             @test host.nsplits >= 1
             @test all(in(assign(host, X)[1]), 1:15)
-            @test assignments(device) == assignments(host)
+            @test device.assignments == host.assignments
             @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
             @test device.objective ≈ host.objective rtol = 1.0e-5
         end
