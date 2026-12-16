@@ -17,9 +17,10 @@ choosing.
   smaller: lower error, more updates), or `:auto`, which picks `:quality` for
   `d ≤ $AUTO_QUALITY_MAX_D`.
 - `batch_size`, `alpha0`: override the batch size and the initial step size.
-- `init=:rand`: initial centroids. A seeding algorithm name or object of
-  Clustering.jl (`:rand`, `:kmpp`, ...), a vector of `k` column indices, or a
-  `d×k` matrix.
+- `init=:rand`: initial centroids. `:rand` (distinct random points), `:kmpp`
+  (k-means++), a vector of `k` column indices, or a `d×k` matrix. With
+  Clustering.jl loaded, also any of its seeding algorithms (`:kmcen`, a
+  `SeedingAlgorithm`).
 - `revival=:cost`: how clusters that receive too few points are revived, by
   splitting a busy cluster in two.
   - `:cost`: move a centroid when removing it costs less than splitting
@@ -55,15 +56,16 @@ another device. The labels and counts are returned on the host. On a GPU:
 
 - the data is not checked for NaN or infinite values beyond what assignment
   detects;
-- use `init=:rand` (the default), a vector of indices or a matrix: the other
-  seeding algorithms of Clustering.jl index the data one element at a time.
+- `init=:kmpp` computes its distances on the GPU and copies them to the host
+  once per centroid; the seeding algorithms of Clustering.jl index the data
+  one element at a time and are not suited.
 
 # Examples
 ```julia
 X = rand(Float32, 64, 200_000)
 r = emeans(X, 500)
 r.centers                     # 64×500
-assignments(r)                # label of each point, from the last pass
+r.assignments                 # label of each point, from the last pass
 labels, distances = assign(r, rand(Float32, 64, 1000))
 ```
 """
@@ -264,43 +266,6 @@ function write_batch_labels_at_point_positions!(dest::AbstractVector, index, lab
         dest[index[i]] = labels[i]
     end
     return dest
-end
-
-"""
-Sorted columns to train on when `max_points_per_centroid` binds, or `nothing`
-to train on all of them.
-"""
-function training_subset(X, k, max_points_per_centroid, rng)
-    max_points_per_centroid === nothing && return nothing
-    max_points_per_centroid >= 1 || throw(
-        ArgumentError(
-            "max_points_per_centroid must be positive, got $max_points_per_centroid"
-        ),
-    )
-    limit = max_points_per_centroid * k
-    size(X, 2) > limit || return nothing
-    return sort!(initseeds(:rand, X, limit; rng))
-end
-
-function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
-    init = one_based(init)
-    size(init) == (size(X, 1), k) || throw(
-        DimensionMismatch(
-            "initial centroids have size $(size(init)), expected $((size(X, 1), k))"
-        ),
-    )
-    return init
-end
-
-function initial_centers(init::AbstractVector{<:Integer}, X, k, rng)
-    length(init) == k ||
-        throw(ArgumentError("init holds $(length(init)) indices, expected $k"))
-    checkbounds(X, :, init)
-    return X[:, init]
-end
-
-function initial_centers(init::Union{Symbol, SeedingAlgorithm}, X, k, rng)
-    return X[:, initseeds(init, X, k; rng)]
 end
 
 function print_header(recipe::Recipe)

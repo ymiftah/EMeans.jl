@@ -54,14 +54,14 @@ function main(outdir)
             t, r = timed(2) do
                 return emeans(X, k; nepochs, batch_law = law, init, rng = MersenneTwister(3))
             end
-            report(name, method, t, sse(r.centers, X), spread(counts(r)))
+            report(name, method, t, sse(r.centers, X), spread(r.counts))
         end
         for maxiter in (10, 25)
             t, r = timed(1) do
                 return kmeans(X, k; maxiter, init, tol = 0.0)
             end
             report(
-                name, "Clustering.kmeans-$maxiter", t, sse(r.centers, X), spread(counts(r))
+                name, "Clustering.kmeans-$maxiter", t, sse(r.centers, X), spread(r.counts)
             )
         end
         if k <= 1024

@@ -55,9 +55,15 @@ EMeans.search_2nn
 
 ## Clustering.jl interface
 
-`assignments`, `counts`, `wcounts`, `nclusters` and `KmeansResult` are
-re-exported from Clustering.jl.
+Clustering.jl is not a dependency. When it is loaded, a package extension
+adds:
 
-```@docs
-KmeansResult(::EmeansResult, ::AbstractMatrix{<:Real})
-```
+- methods of `Clustering.assignments`, `counts`, `wcounts` and `nclusters` for
+  [`EmeansResult`](@ref) and [`BalancedEmeansResult`](@ref). `assignments`
+  throws when the labels were not captured, where the field is `nothing`;
+- `KmeansResult(r::EmeansResult, X)`, which converts to Clustering.jl's
+  `KmeansResult` for code that dispatches on it. `X` is the training data;
+  the costs are the squared distances of its points to the centroids they
+  are labelled with. Every point must have a label;
+- the seeding algorithms of Clustering.jl as `init` (`:kmcen`, or any
+  `SeedingAlgorithm`).

@@ -2,7 +2,7 @@
 
 > **Algorithm & theory:** For how e-means, scaling laws, cluster revival, and balanced dual updates work, see the official Python reference in [faiss (`contrib/e_means`)](https://github.com/facebookresearch/faiss/tree/main/contrib/e_means) and the [paper](https://arxiv.org/abs/2611.09501).
 
-All data matrices are `d × n` (one point per column). See [Julia Specifics](@ref) for layout, precision, GPU, and `Clustering.jl` details, and [API Reference](@ref) for all keywords and fields.
+All data matrices are `d × n` (one point per column). See [Julia Specifics](@ref) for layout, precision, GPU, and optional `Clustering.jl` support, and [API Reference](@ref) for all keywords and fields.
 
 ## Standard e-means
 
@@ -14,7 +14,7 @@ X = randn(rng, Float32, 64, 20_000)
 
 r = emeans(X, 100; rng)                    # 5 passes by default
 labels, distances = assign(r, X)           # exact nearest final centroid
-size(r.centers), extrema(labels), length(counts(r))
+size(r.centers), extrema(labels), length(r.counts)
 ```
 
 Common overrides (batch size and `alpha0` are chosen automatically from scaling laws unless specified):
@@ -55,7 +55,7 @@ rb = emeans_balanced(Xb, 32; nepochs=10, rng)
 
 labels_bal, dists_bal = assign(rb, Xb)               # biased (balanced) routing
 labels_nn, dists_nn = assign(rb, Xb; biased=false)   # plain nearest centroid
-extrema(counts(rb))
+extrema(rb.counts)
 ```
 
 Relax exact balance into an allowed size band with `lower_factor` and `upper_factor`, or inspect the training/polish split with [`BalancedRecipe`](@ref):
@@ -63,7 +63,7 @@ Relax exact balance into an allowed size band with `lower_factor` and `upper_fac
 ```@example guide
 rb_band = emeans_balanced(Xb, 32; nepochs=10, lower_factor=0.8, upper_factor=1.25, rng)
 rec_b = BalancedRecipe(size(Xb, 2), size(Xb, 1), 32; nepochs=10)
-(extrema(counts(rb_band)), (rec_b.train_epochs, rec_b.polish_epochs))
+(extrema(rb_band.counts), (rec_b.train_epochs, rec_b.polish_epochs))
 ```
 
 ## Approximate search (`IndexIVFFlat`)

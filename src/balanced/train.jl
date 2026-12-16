@@ -1,7 +1,7 @@
 # One-call balanced training on data held in memory, and its result type.
 
 """
-    BalancedEmeansResult <: Clustering.ClusteringResult
+    BalancedEmeansResult
 
 The output of [`emeans_balanced`](@ref).
 
@@ -21,12 +21,12 @@ The output of [`emeans_balanced`](@ref).
 - `nsplits`, `ninplace`: clusters revived by a split, and in place.
 - `cap_stats`: the [`CapStats`](@ref) of the run.
 
-`Clustering.assignments`, `counts`, `nclusters` and `wcounts` work on this
-type.
+With Clustering.jl loaded, its `assignments`, `counts`, `nclusters` and
+`wcounts` work on this type.
 """
 struct BalancedEmeansResult{
         T <: AbstractFloat, C <: AbstractMatrix{T}, A <: Union{Nothing, AbstractVector{Int}},
-    } <: ClusteringResult
+    }
     centers::C
     bias::Vector{T}
     assignments::A
@@ -37,14 +37,6 @@ struct BalancedEmeansResult{
     nsplits::Int
     ninplace::Int
     cap_stats::CapStats
-end
-
-Clustering.wcounts(r::BalancedEmeansResult) = Float64.(r.counts)
-
-function Clustering.assignments(r::BalancedEmeansResult)
-    r.assignments === nothing &&
-        throw(ArgumentError("assignments were not captured (capture_assignments=false)"))
-    return r.assignments
 end
 
 function Base.show(io::IO, r::BalancedEmeansResult)
@@ -166,7 +158,7 @@ and the counts are returned on the host.
 ```julia
 X = rand(Float32, 32, 100_000)
 r = emeans_balanced(X, 256)
-extrema(counts(r))                      # close to 100_000 / 256
+extrema(r.counts)                       # close to 100_000 / 256
 labels, distances = assign(r, rand(Float32, 32, 1000))
 ```
 """
