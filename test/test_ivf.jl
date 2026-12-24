@@ -47,6 +47,27 @@ using EMeans: add!, search_2nn
         @test d4_mean >= dfull_mean - 1.0f-4
     end
 
+    @testset "probes the nearest lists that are not empty" begin
+        # Coarse centroids drawn apart from the centroids: many lists are empty.
+        coarse = 2 .* randn(MersenneTwister(11), Float32, d, 60)
+        few = C[:, 1:40]
+        lists = assign(coarse, few)[1]
+        filled = sort!(unique(lists))
+        @test length(filled) < 40
+        order = [sort(filled; by = c -> sum(abs2, X[:, i] .- coarse[:, c])) for i in 1:n]
+        idx = IndexIVFFlat(coarse; nprobe = 1)
+        add!(idx, few)
+        for nprobe in (1, 3, 8)
+            expected = map(1:n) do i
+                probed = findall(in(first(order[i], nprobe)), lists)
+                probed[argmin([sum(abs2, X[:, i] .- few[:, j]) for j in probed])]
+            end
+            @test assign(idx, X; nprobe)[1] == expected
+        end
+        # Probing as many lists as there are filled ones is exhaustive.
+        @test assign(idx, X; nprobe = length(filled))[1] == assign(few, X)[1]
+    end
+
     @testset "rebuild, partial lists, chunking, views, Float64 and d > 128" begin
         # Rebuild replaces prior centroids completely.
         idx = IndexIVFFlat(C, nlist; nprobe = nlist, rng = MersenneTwister(3))
@@ -65,10 +86,14 @@ using EMeans: add!, search_2nn
         q1_l1, q1_d1, q1_l2, q1_d2 = search_2nn(pidx, Float32[2; 0;;])
         @test (q1_l1[1], q1_l2[1]) == (1, 0)
         @test q1_d1[1] ≈ 1.0f0 && isinf(q1_d2[1])
-        # Query near list 2 (empty list): missing 1-NN and 2-NN.
+        # Query near list 2, which is empty: list 1 is probed in its place, as in
+        # the reference (`IndexIVFFlat.set_routing_nonempty`).
         q2_l1, q2_d1, q2_l2, q2_d2 = search_2nn(pidx, Float32[99; 0;;])
-        @test (q2_l1[1], q2_l2[1]) == (0, 0)
-        @test isinf(q2_d1[1]) && isinf(q2_d2[1])
+        @test (q2_l1[1], q2_l2[1]) == (1, 0)
+        @test q2_d1[1] ≈ 98.0f0^2 && isinf(q2_d2[1])
+        # Filling list 2 afterwards makes it reachable again.
+        add!(pidx, Float32[1 98; 0 0])
+        @test search_2nn(pidx, Float32[99; 0;;])[1] == [2]
 
         # Chunked search and non-contiguous view match full dense search.
         cidx = IndexIVFFlat(C, nlist; nprobe = nlist, rng = MersenneTwister(5))

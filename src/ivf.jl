@@ -1,9 +1,10 @@
 # Approximate nearest-centroid assignment via an inverted-file index (IVF-Flat).
 #
 # Coarse centroids partition the `k` fine centroids into `nlist` inverted lists.
-# Each query routes to its `nprobe` nearest coarse centroids and searches only
-# the fine centroids stored in those lists (exact 1-NN or 2-NN, with lowest-ID
-# tie-breaking). Works on CPU and any KernelAbstractions GPU backend.
+# Each query routes to its `nprobe` nearest coarse centroids whose lists are not
+# empty, and searches only the fine centroids stored in those lists (exact 1-NN
+# or 2-NN, with lowest-ID tie-breaking). Works on CPU and any
+# KernelAbstractions GPU backend.
 
 """
     IndexIVFFlat
@@ -20,7 +21,9 @@ sets of centroids.
 
 Use [`assign`](@ref)`(index, X; nprobe = index.nprobe)` for 1-NN search and
 [`EMeans.search_2nn`](@ref)`(index, X; nprobe = index.nprobe)` for 2-NN search.
-When `nprobe == nlist`, results match exact exhaustive search.
+Only lists that hold a centroid are probed, so every finite query finds one as
+soon as the index is not empty. When `nprobe` is at least the number of such
+lists, results match exact exhaustive search.
 """
 mutable struct IndexIVFFlat{
         T <: AbstractFloat, B, M <: AbstractMatrix{T}, V <: AbstractVector{T}, VI <: AbstractVector{Int32},
@@ -28,6 +31,7 @@ mutable struct IndexIVFFlat{
     const backend::B
     const coarse_centers::M         # d × nlist
     const coarse_norms::V           # nlist
+    routing_norms::V                # nlist: `coarse_norms`, Inf for the empty lists
     nprobe::Int
     fine_centers::M                 # d × k (reordered by coarse list)
     fine_ids::VI                    # k: slot -> original 1-based centroid ID
@@ -49,8 +53,9 @@ function IndexIVFFlat(
     fine = KA.zeros(backend, T, d, 0)
     ids = KA.zeros(backend, Int32, 0)
     offsets = fill!(KA.zeros(backend, Int32, nlist + 1), Int32(1))
+    routing = fill!(KA.zeros(backend, T, nlist), T(Inf))     # every list is empty
     return IndexIVFFlat{T, typeof(backend), typeof(C), typeof(cnorm), typeof(ids)}(
-        backend, C, cnorm, min(Int(nprobe), nlist), fine, ids, offsets
+        backend, C, cnorm, routing, min(Int(nprobe), nlist), fine, ids, offsets
     )
 end
 
@@ -122,6 +127,11 @@ function add!(index::IndexIVFFlat{T}, centers::AbstractMatrix{<:Real}) where {T}
         ids[pos] = Int32(j)
         cursor[c] = pos + Int32(1)
     end
+    # An infinite norm keeps the empty lists out of the probes of a query.
+    routing = copy(host_array(index.coarse_norms))
+    @inbounds for c in 1:nlist
+        offsets[c] == offsets[c + 1] && (routing[c] = T(Inf))
+    end
     # Reorder fine centroids contiguously by coarse list.
     ids_dev = to_backend(index.backend, ids)
     offsets_dev = to_backend(index.backend, offsets)
@@ -143,41 +153,37 @@ function add!(index::IndexIVFFlat{T}, centers::AbstractMatrix{<:Real}) where {T}
     index.fine_centers = fine
     index.fine_ids = ids_dev
     index.list_offsets = offsets_dev
+    index.routing_norms = to_backend(index.backend, routing)
     return index
 end
 
-# Select the `p` lowest-scoring coarse lists for each query point `i`.
+# Select the `p` lowest-scoring coarse lists of each query point `i`, lowest
+# score first and ties to the lower list. One pass over the lists keeps the best
+# `p` so far sorted in `probes[i, :]` and `scores[i, :]`. A list of infinite
+# norm (an empty one) never enters; unfilled slots hold 0.
 @kernel function coarse_topp_kernel!(
-        probes, @Const(gram), @Const(cnorm), p::Int32
+        probes, scores, @Const(gram), @Const(cnorm), p::Int32
     )
     i = @index(Global, Linear)
     @inbounds begin
         T = eltype(gram)
-        nlist = Int32(size(gram, 2))
-        # Insertion-sort top-p directly into `probes[i, 1:p]`.
-        # Use `probes` for indices and maintain a small top-p scan:
-        # For typical nprobe (1..64), keeping `p` passes or a local array works;
-        # here we select `p` minima iteratively, skipping already-selected lists.
         for r in Int32(1):p
-            best_s = T(Inf)
-            best_c = Int32(0)
-            for c in Int32(1):nlist
-                # Skip coarse lists already chosen in slots 1:(r-1).
-                seen = false
-                for prev in Int32(1):(r - Int32(1))
-                    if probes[i, prev] == c
-                        seen = true
-                        break
-                    end
-                end
-                seen && continue
-                s = cnorm[c] + gram[i, c]
-                if s < best_s
-                    best_s = s
-                    best_c = c
-                end
+            probes[i, r] = Int32(0)
+            scores[i, r] = T(Inf)
+        end
+        worst = T(Inf)
+        for c in Int32(1):Int32(size(gram, 2))
+            s = cnorm[c] + gram[i, c]
+            s < worst || continue
+            r = p
+            while r > Int32(1) && s < scores[i, r - Int32(1)]
+                scores[i, r] = scores[i, r - Int32(1)]
+                probes[i, r] = probes[i, r - Int32(1)]
+                r -= Int32(1)
             end
-            probes[i, r] = best_c
+            scores[i, r] = s
+            probes[i, r] = c
+            worst = scores[i, p]
         end
     end
 end
@@ -325,12 +331,13 @@ function ivf_search_cpu!(
         second_distances::Vector{T},
         rows::AbstractMatrix{T},
         coarse_centers::Matrix{T},
-        coarse_norms::Vector{T},
+        routing_norms::Vector{T},
         fine_centers::Matrix{T},
         fine_ids::Vector{Int32},
         list_offsets::Vector{Int32},
         gram::Matrix{T},
         probes::Matrix{Int32},
+        scores::Matrix{T},
         p::Int,
         first_out::Int,
         second::Bool,
@@ -341,26 +348,24 @@ function ivf_search_cpu!(
     mul!(gram_v, coarse_centers', rows, T(-2), T(0))
     Threads.@threads for i in 1:m
         @inbounds begin
-            # Select top-p coarse lists for query `i`.
+            # The p nearest lists of query `i`, as in `coarse_topp_kernel!`.
             for r in 1:p
-                best_s = T(Inf)
-                best_c = Int32(0)
-                for c in 1:nlist
-                    seen = false
-                    for prev in 1:(r - 1)
-                        if probes[prev, i] == Int32(c)
-                            seen = true
-                            break
-                        end
-                    end
-                    seen && continue
-                    s = coarse_norms[c] + gram_v[c, i]
-                    if s < best_s
-                        best_s = s
-                        best_c = Int32(c)
-                    end
+                probes[r, i] = Int32(0)
+                scores[r, i] = T(Inf)
+            end
+            worst = T(Inf)
+            for c in 1:nlist
+                s = routing_norms[c] + gram_v[c, i]
+                s < worst || continue
+                r = p
+                while r > 1 && s < scores[r - 1, i]
+                    scores[r, i] = scores[r - 1, i]
+                    probes[r, i] = probes[r - 1, i]
+                    r -= 1
                 end
-                probes[r, i] = best_c
+                scores[r, i] = s
+                probes[r, i] = Int32(c)
+                worst = scores[p, i]
             end
             best_d, best_id = T(Inf), Int32(0)
             sec_d, sec_id = T(Inf), Int32(0)
@@ -449,6 +454,7 @@ function ivf_search(
     if backend isa KA.CPU && index.coarse_centers isa Matrix{T}
         gram = Matrix{T}(undef, nlist, chunk)
         probes = Matrix{Int32}(undef, p, chunk)
+        scores = Matrix{T}(undef, p, chunk)
         direct = X isa DenseMatrix{T}
         buf = direct ? Matrix{T}(undef, 0, 0) : Matrix{T}(undef, d, chunk)
         for first in 1:chunk:n
@@ -467,12 +473,13 @@ function ivf_search(
                 second_distances,
                 rows,
                 index.coarse_centers,
-                index.coarse_norms,
+                index.routing_norms,
                 index.fine_centers,
                 index.fine_ids,
                 index.list_offsets,
                 gram,
                 probes,
+                scores,
                 p,
                 first,
                 second,
@@ -481,6 +488,7 @@ function ivf_search(
     else
         gram = KA.zeros(backend, T, chunk, nlist)
         probes = KA.zeros(backend, Int32, chunk, p)
+        scores = KA.zeros(backend, T, chunk, p)
         direct = X isa DenseMatrix{T}
         buf = direct ? KA.zeros(backend, T, 0, 0) : KA.zeros(backend, T, d, chunk)
         for first in 1:chunk:n
@@ -495,8 +503,9 @@ function ivf_search(
             gram_v = reshape(view(vec(gram), 1:(m * nlist)), m, nlist)
             mul!(gram_v, rows', index.coarse_centers, T(-2), T(0))
             probes_v = reshape(view(vec(probes), 1:(m * p)), m, p)
+            scores_v = reshape(view(vec(scores), 1:(m * p)), m, p)
             coarse_topp_kernel!(backend, 128)(
-                probes_v, gram_v, index.coarse_norms, Int32(p); ndrange = m
+                probes_v, scores_v, gram_v, index.routing_norms, Int32(p); ndrange = m
             )
             lbl_v = view(labels, first:(first + m - 1))
             dst_v = view(distances, first:(first + m - 1))
@@ -525,8 +534,8 @@ end
     assign(index::IndexIVFFlat, X; nprobe = index.nprobe, chunk_size = nothing) -> (labels, distances)
 
 Approximate 1-NN assignment of each column of `X` using `index`. Returns
-1-based centroid labels (0 if all probed lists are empty) and squared Euclidean
-distances on the backend of `X`.
+1-based centroid labels (0 if the index is empty or the point is not finite) and
+squared Euclidean distances on the backend of `X`.
 """
 function assign(
         index::IndexIVFFlat,

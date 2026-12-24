@@ -134,6 +134,28 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         end
     end
 
+    @testset "revivals do not depend on the scale of the data" begin
+        # A power of two changes no rounding, so nothing but the exponents may
+        # change. The squared norm of the axis statistics leaves the range of
+        # Float32 at these scales, though the distances do not.
+        seeds = collect(1:30)       # points of one blob: most must be revived
+        run(points; kwargs...) = emeans(
+            points, 30; nepochs = 2, batch_size = 64, init = seeds,
+            rng = MersenneTwister(6), kwargs...
+        )
+        paths = (run, points -> run(points; kernels = true), points -> run(DEVICE.array(points)))
+        for path in paths
+            expected = path(X)
+            @test expected.nsplits > 0
+            for scale in (2.0f0^40, 2.0f0^-40)
+                r = path(scale .* X)
+                @test r.nsplits == expected.nsplits
+                @test r.assignments == expected.assignments
+                @test Array(r.centers) ≈ scale .* Array(expected.centers) rtol = 1.0e-4
+            end
+        end
+    end
+
     @testset "options on a device" begin
         Xd = DEVICE.array(X)
         seeds = collect(1:200:n)
@@ -295,6 +317,20 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             @test Array(l1) == hl1 && Array(l2) == hl2
             @test Array(d1) ≈ hd1 rtol = 1.0f-4
             @test Array(d2) ≈ hd2 rtol = 1.0f-4
+        end
+
+        # Few probes among many empty lists: the lists probed are the host's.
+        irng = MersenneTwister(75)
+        coarse, few = 2 .* randn(irng, Float32, 12, 60), randn(irng, Float32, 12, 40)
+        queries = randn(irng, Float32, 12, 300)
+        hidx, didx = IndexIVFFlat(coarse), IndexIVFFlat(DEVICE.array(coarse))
+        EMeans.add!(hidx, few)
+        EMeans.add!(didx, DEVICE.array(few))
+        for nprobe in (1, 3)
+            hl, _, hl2, _ = EMeans.search_2nn(hidx, queries; nprobe)
+            dl, _, dl2, _ = EMeans.search_2nn(didx, DEVICE.array(queries); nprobe)
+            @test all(>(0), hl)
+            @test Array(dl) == hl && Array(dl2) == hl2
         end
 
         # Chunked search, non-contiguous view, rebuild via add!, and Float64.

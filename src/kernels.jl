@@ -813,6 +813,9 @@ function ema_update!(
     return nothing
 end
 
+# ‖U‖² can leave the range of Float32 where U itself does not: `stats` is U
+# divided by a scale that falls to 2^-32. The host sums it in Float64, which not
+# every device has, so here U is first divided by its largest absolute value.
 @kernel function axes_kernel!(stats, batch, cluster_axes, @Const(counts), weight)
     tid = @index(Local, Linear)
     j = @uniform @index(Group, Linear)
@@ -820,7 +823,7 @@ end
     d = @uniform size(stats, 1)
     T = eltype(stats)
     active = @uniform @inbounds counts[j] > 0
-    local_norm2 = zero(T)
+    local_largest = zero(T)
     if active
         @inbounds begin
             l = tid
@@ -828,18 +831,29 @@ end
                 v = stats[l, j] + weight * batch[l, j]
                 stats[l, j] = v
                 batch[l, j] = zero(T)
-                local_norm2 += abs2(v)
+                local_largest = max(local_largest, abs(v))
+                l += B
+            end
+        end
+    end
+    largest = @groupreduce(max, local_largest, zero(T))
+    local_norm2 = zero(T)
+    if largest > 0
+        @inbounds begin
+            l = tid
+            while l <= d
+                local_norm2 += abs2(stats[l, j] / largest)
                 l += B
             end
         end
     end
     norm2 = @groupreduce(+, local_norm2, zero(T))
-    if active && norm2 > 0
+    if largest > 0
         inverse = one(T) / sqrt(norm2)
         @inbounds begin
             l = tid
             while l <= d
-                cluster_axes[l, j] = stats[l, j] * inverse
+                cluster_axes[l, j] = (stats[l, j] / largest) * inverse
                 l += B
             end
         end

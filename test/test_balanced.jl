@@ -521,6 +521,18 @@ end
     end
 
     @testset "backends" begin
+        # Label by label over a short run. In a long one, a point tied between
+        # two clusters to the last bit of a Float32 may go either way, and the
+        # runs then drift apart: moving the data by one ulp does the same on
+        # the host alone. Full runs are compared by their quality.
+        short(data = X; kwargs...) = fit(data; nepochs = 3, polish_epochs = 1, kwargs...)
+        ref = short()
+        for other in (short(; kernels = true), short(JLArray(X); chunk_size = 300))
+            @test mean(other.assignments .== ref.assignments) > 0.999
+            @test Array(other.centers) ≈ ref.centers rtol = 1.0e-4
+            @test other.bias ≈ ref.bias rtol = 1.0e-4 atol = 1.0e-4
+            @test other.objective ≈ ref.objective rtol = 1.0e-4
+        end
         cpu_kernels = fit(; kernels = true)
         # Several chunks per batch on a device, with repair rounds.
         device = fit(JLArray(X); chunk_size = 300)
@@ -528,12 +540,21 @@ end
         @test device.bias isa Vector{Float32} && device.assignments isa Vector{Int}
         @test device.cap_stats.evicted > 0
         for other in (cpu_kernels, device)
-            @test mean(other.assignments .== base.assignments) > 0.98
-            @test Array(other.centers) ≈ base.centers rtol = 1.0e-2
-            @test other.bias ≈ base.bias rtol = 1.0e-2 atol = 1.0e-2
+            @test last(other.objective) ≈ last(base.objective) rtol = 1.0e-2
+            @test last(other.stats).imbalance ≈ last(base.stats).imbalance atol = 1.0e-2
+            @test size_spread(other.counts) < 0.05
         end
         labels, distances = assign(device, JLArray(X))
         @test labels isa JLArray{Int} && distances isa JLArray{Float32}
-        @test mean(Array(labels) .== assign(base, X)[1]) > 0.98
+        # The same routing as on the host, with the same centroids and bias.
+        host_labels, host_distances = assign(
+            EMeans.BalancedEmeansResult(
+                Array(device.centers), device.bias, device.assignments, device.counts,
+                device.objective, device.stats, device.recipe, device.nsplits,
+                device.ninplace, device.cap_stats,
+            ), X
+        )
+        @test mean(Array(labels) .== host_labels) > 0.999
+        @test Array(distances) ≈ host_distances rtol = 1.0e-4
     end
 end
