@@ -91,6 +91,8 @@ function stages(Device, data, m)
     end
     times = Dict(name => (best(h), best(g)) for (name, h, g) in steps)
     # `assign_block!` is the product and the selection of the nearest centroids.
+    # The host alternates the two tile by tile, in less time than the single
+    # product measured here may take: its selection then shows as 0.
     return [
         ("load", times["load"]...),
         ("product", times["product"]...),
