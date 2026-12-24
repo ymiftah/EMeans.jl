@@ -9,6 +9,7 @@
 # final centroid.
 using Clustering: Clustering, kmeans
 using EMeans
+using EMeans: Recipe
 using LinearAlgebra: BLAS
 using Random
 using Statistics

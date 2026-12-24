@@ -56,33 +56,42 @@ function ema_update!(
     end
     replace = alpha == 1
     replace || (usage .*= decay)
-    @inbounds for j in eachindex(usage)
+    foreach_range(length(usage), length(centers)) do range
+        ema_clusters!(range, centers, usage, sums, counts, a, replace, pass_sums, zero_batch)
+    end
+    return nothing
+end
+
+function ema_clusters!(
+        range, centers::Matrix{T}, usage, sums, counts, a::T, replace::Bool, pass_sums,
+        zero_batch::Bool,
+    ) where {T}
+    @inbounds for j in range
         count = counts[j]
-        if count > 0
-            if pass_sums !== nothing
-                @simd for l in axes(centers, 1)
-                    pass_sums[l, j] += T(sums[l, j])
-                end
+        count > 0 || continue
+        if pass_sums !== nothing
+            @simd for l in axes(centers, 1)
+                pass_sums[l, j] += T(sums[l, j])
             end
-            retained = replace ? zero(T) : usage[j]
-            added = a * T(count)
-            mass = retained + added
-            weight = added / mass
-            if weight == 1
-                @simd for l in axes(centers, 1)
-                    centers[l, j] = sums[l, j] / count
-                end
-            else
-                @simd for l in axes(centers, 1)
-                    centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
-                end
+        end
+        retained = replace ? zero(T) : usage[j]
+        added = a * T(count)
+        mass = retained + added
+        weight = added / mass
+        if weight == 1
+            @simd for l in axes(centers, 1)
+                centers[l, j] = sums[l, j] / count
             end
-            usage[j] = mass
-            if zero_batch
-                counts[j] = zero(eltype(counts))
-                @simd for l in axes(sums, 1)
-                    sums[l, j] = zero(eltype(sums))
-                end
+        else
+            @simd for l in axes(centers, 1)
+                centers[l, j] += weight * (T(sums[l, j] / count) - centers[l, j])
+            end
+        end
+        usage[j] = mass
+        if zero_batch
+            counts[j] = zero(eltype(counts))
+            @simd for l in axes(sums, 1)
+                sums[l, j] = zero(eltype(sums))
             end
         end
     end
@@ -123,8 +132,16 @@ function axes_update!(
         counts::Vector,
         weight::Float64,
     ) where {T}
-    w = T(weight)
-    @inbounds for j in eachindex(counts)
+    foreach_range(length(counts), length(stats)) do range
+        axes_clusters!(range, stats, batch, cluster_axes, counts, T(weight))
+    end
+    return nothing
+end
+
+function axes_clusters!(
+        range, stats::Matrix{T}, batch::Matrix{T}, cluster_axes::Matrix{T}, counts, w::T
+    ) where {T}
+    @inbounds for j in range
         counts[j] > 0 || continue
         norm2 = 0.0
         @simd for l in axes(stats, 1)
@@ -134,9 +151,9 @@ function axes_update!(
             batch[l, j] = 0
         end
         norm2 > 0 || continue
-        inverse = T(1 / sqrt(norm2))
+        inverse = 1 / sqrt(norm2)        # kept in Float64: its Float32 could be 0 or Inf
         @simd for l in axes(stats, 1)
-            cluster_axes[l, j] = stats[l, j] * inverse
+            cluster_axes[l, j] = T(stats[l, j] * inverse)
         end
     end
     return nothing

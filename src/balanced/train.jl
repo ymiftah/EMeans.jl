@@ -190,8 +190,8 @@ function emeans_balanced(
     display in (:none, :final, :iter) ||
         throw(ArgumentError("display must be :none, :final or :iter, got :$display"))
     T = state_eltype(eltype(X))
-    initial = initial_centers(init, X, k, rng)
     subset = training_subset(X, k, max_points_per_centroid, rng)
+    initial = initial_centers(init, X, k, rng, subset)
     trained = subset === nothing ? n : length(subset)
     st = BalancedEmeansState(
         d,

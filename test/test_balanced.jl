@@ -138,25 +138,36 @@ end
     @testset "wide bias and centroids" begin
         # A batch beyond 2²⁴ points: Float32 sums and counts would stop increasing.
         m = 2^24 + 2
-        half = m ÷ 2
         points = fill(1.0f0, 1, m)
-        points[1, (half + 2):end] .= 99
+        points[1, end] = 99.0f0
         st = BalancedEmeansState(
             1,
             2,
             m;
-            nepochs = 1,
-            polish_epochs = 0,
+            nepochs = 3,
+            polish_epochs = 2,
             batch_size = m,
             alpha0 = 1,
             u = 1,
             cap = false,
             unused_threshold = 0,
         )
+        @test st.batch_sums isa Matrix{Float64}
+        @test st.batch_counts isa Vector{Float64}
         start_training!(st, Float32[0 100])
-        EMeans.train_batch!(st, points, 1:m)
+        train_on_batch!(st, points)
+        finish_pass!(st)
         @test st.centers == Float32[1 99]
-        @test st.bias == Float32[-1 / half, 1 / half]
+        bias_after_train = copy(st.bias)
+        @test bias_after_train == Float32[-(2^23) / (2^23 + 1), 2^23 / (2^23 + 1)]
+        for _ in 2:3
+            train_on_batch!(st, points)
+            finish_pass!(st)
+        end
+        @test finish_training!(st) == Float32[1 99]
+        @test st.bias[1] < bias_after_train[1]
+        @test st.bias[2] > bias_after_train[2]
+        @test st.bias[1] ≈ -st.bias[2]
     end
 
     @testset "partial batches are refused" begin
@@ -521,6 +532,18 @@ end
     end
 
     @testset "backends" begin
+        # Label by label over a short run. In a long one, a point tied between
+        # two clusters to the last bit of a Float32 may go either way, and the
+        # runs then drift apart: moving the data by one ulp does the same on
+        # the host alone. Full runs are compared by their quality.
+        short(data = X; kwargs...) = fit(data; nepochs = 3, polish_epochs = 1, kwargs...)
+        ref = short()
+        for other in (short(; kernels = true), short(JLArray(X); chunk_size = 300))
+            @test mean(other.assignments .== ref.assignments) > 0.999
+            @test Array(other.centers) ≈ ref.centers rtol = 1.0e-4
+            @test other.bias ≈ ref.bias rtol = 1.0e-4 atol = 1.0e-4
+            @test other.objective ≈ ref.objective rtol = 1.0e-4
+        end
         cpu_kernels = fit(; kernels = true)
         # Several chunks per batch on a device, with repair rounds.
         device = fit(JLArray(X); chunk_size = 300)
@@ -528,12 +551,27 @@ end
         @test device.bias isa Vector{Float32} && device.assignments isa Vector{Int}
         @test device.cap_stats.evicted > 0
         for other in (cpu_kernels, device)
-            @test mean(other.assignments .== base.assignments) > 0.98
-            @test Array(other.centers) ≈ base.centers rtol = 1.0e-2
-            @test other.bias ≈ base.bias rtol = 1.0e-2 atol = 1.0e-2
+            @test last(other.objective) ≈ last(base.objective) rtol = 1.0e-2
+            @test last(other.stats).imbalance ≈ last(base.stats).imbalance atol = 1.0e-2
+            @test size_spread(other.counts) < 0.05
         end
         labels, distances = assign(device, JLArray(X))
         @test labels isa JLArray{Int} && distances isa JLArray{Float32}
-        @test mean(Array(labels) .== assign(base, X)[1]) > 0.98
+        # The same routing as on the host, with the same centroids and bias.
+        host_labels, host_distances = assign(
+            EMeans.BalancedEmeansResult(
+                Array(device.centers), device.bias, device.assignments, device.counts,
+                device.objective, device.stats, device.recipe, device.nsplits,
+                device.ninplace, device.cap_stats,
+            ), X
+        )
+        @test mean(Array(labels) .== host_labels) > 0.999
+        @test Array(distances) ≈ host_distances rtol = 1.0e-4
+        unbiased_labels, unbiased_distances = assign(device, JLArray(X); biased = false)
+        @test unbiased_labels isa JLArray{Int} && unbiased_distances isa JLArray{Float32}
+        @test Array(unbiased_labels) == Array(assign(device.centers, JLArray(X))[1])
+        empty_labels, empty_distances = assign(device, JLArray(zeros(Float32, 6, 0)))
+        @test empty_labels isa JLArray{Int} && empty_distances isa JLArray{Float32}
+        @test isempty(empty_labels) && isempty(empty_distances)
     end
 end

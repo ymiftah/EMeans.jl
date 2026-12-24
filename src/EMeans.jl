@@ -8,7 +8,7 @@ Main entry points: [`emeans`](@ref), [`emeans_balanced`](@ref), and [`assign`](@
 """
 module EMeans
 
-using LinearAlgebra: mul!, norm
+using LinearAlgebra: BLAS, mul!, norm
 using PrecompileTools: @setup_workload, @compile_workload
 using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, @groupsize, @uniform, @groupreduce
 using Random: Random, AbstractRNG

@@ -10,6 +10,8 @@ using Test
 # Python test covers the same scenario. Here the data is d×n, labels start at
 # 1, label 0 marks a point that was not trained on, and a generator is passed
 # as `rng`: results are not bit-for-bit those of Python's random streams.
+# `test_reference.jl` replays runs of the reference itself, with its random
+# draws, and compares the outcomes.
 
 include("helpers.jl")
 
@@ -31,6 +33,7 @@ GROUP in ("all", "core", "aqua", "jet") ||
     GROUP in ("all", "jet") && include("test_jet.jl")
     if GROUP in ("all", "core")
         include("test_recipe.jl")
+        include("test_reference.jl")
         include("test_assign.jl")
         include("test_emeans.jl")
         include("test_state.jl")
