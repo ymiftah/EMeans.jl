@@ -99,20 +99,8 @@
         end
     end
 
-    @testset "max_points_per_centroid trains on a seeded subset" begin
+    @testset "seeds drawn from the training subset" begin
         X = rand(MersenneTwister(0), Float32, 4, 400)
-        kwargs = (; nepochs = 2, batch_size = 32, alpha0 = 0.3)
-        capped = emeans(X, 8; max_points_per_centroid = 10, rng = MersenneTwister(5), kwargs...)
-        labels = capped.assignments
-        @test length(labels) == 400 && count(>(0), labels) == 80
-        @test capped.recipe.n == 80                 # the recipe is that of the subset
-        @test sum(capped.counts) == 80
-        @test is_mean_of_members(capped.centers, X, labels)
-        # A cap that does not bind changes nothing.
-        loose = emeans(X, 8; max_points_per_centroid = 50, rng = MersenneTwister(5), kwargs...)
-        plain = emeans(X, 8; rng = MersenneTwister(5), kwargs...)
-        @test (loose.centers, loose.assignments) == (plain.centers, plain.assignments)
-        @test_throws ArgumentError emeans(X, 8; max_points_per_centroid = 0)
         # The initial centroids are points of the subset, as in the reference;
         # columns or centroids given by the caller are taken as they are.
         subset = EMeans.training_subset(X, 8, 10, MersenneTwister(5))
@@ -143,6 +131,22 @@
         @test length(unique(EMeans.kmpp_indices(MersenneTwister(1), X, 50))) == 50
         X[2, 7] = NaN32
         @test_throws ArgumentError EMeans.kmpp_indices(MersenneTwister(1), X, 5)
+    end
+
+    @testset "max_points_per_centroid trains on a seeded subset" begin
+        X = rand(MersenneTwister(0), Float32, 4, 400)
+        kwargs = (; nepochs = 2, batch_size = 32, alpha0 = 0.3)
+        capped = emeans(X, 8; max_points_per_centroid = 10, rng = MersenneTwister(5), kwargs...)
+        labels = capped.assignments
+        @test length(labels) == 400 && count(>(0), labels) == 80
+        @test capped.recipe.n == 80                 # the recipe is that of the subset
+        @test sum(capped.counts) == 80
+        @test is_mean_of_members(capped.centers, X, labels)
+        # A cap that does not bind changes nothing.
+        loose = emeans(X, 8; max_points_per_centroid = 50, rng = MersenneTwister(5), kwargs...)
+        plain = emeans(X, 8; rng = MersenneTwister(5), kwargs...)
+        @test (loose.centers, loose.assignments) == (plain.centers, plain.assignments)
+        @test_throws ArgumentError emeans(X, 8; max_points_per_centroid = 0)
     end
 
     @testset "fresh runs are deterministic and leave the global generator alone" begin
