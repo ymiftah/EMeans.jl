@@ -356,9 +356,12 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         q1_l1, q1_d1, q1_l2, q1_d2 = EMeans.search_2nn(pidx, DEVICE.array(Float32[2; 0;;]))
         @test (Array(q1_l1)[1], Array(q1_l2)[1]) == (1, 0)
         @test Array(q1_d1)[1] ≈ 1.0f0 && isinf(Array(q1_d2)[1])
-        q2_l1, q2_d1, q2_l2, q2_d2 = EMeans.search_2nn(pidx, DEVICE.array(Float32[99; 0;;]))
-        @test (Array(q2_l1)[1], Array(q2_l2)[1]) == (0, 0)
-        @test isinf(Array(q2_d1)[1]) && isinf(Array(q2_d2)[1])
+        # A query next to the empty list, with both lists probed.
+        q2_l1, q2_d1, q2_l2, q2_d2 = EMeans.search_2nn(
+            pidx, DEVICE.array(Float32[99; 0;;]); nprobe = 2
+        )
+        @test (Array(q2_l1)[1], Array(q2_l2)[1]) == (1, 0)
+        @test Array(q2_d1)[1] ≈ 98.0f0^2 && isinf(Array(q2_d2)[1])
 
         # NaN query and empty query on device.
         Xnan = copy(Xi[:, 1:4])
