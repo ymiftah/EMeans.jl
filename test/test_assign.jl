@@ -19,12 +19,20 @@ using LinearAlgebra: BLAS
         # The chunk size changes memory use, not the result.
         chunked_labels, chunked_dists = assign(C, X; chunk_size = 7)
         @test chunked_labels == labels && chunked_dists ≈ dists
+        # The centroid block size changes memory use, not the result.
+        blocked_labels, blocked_dists = assign(C, X; centroid_block = 5)
+        @test blocked_labels == labels && blocked_dists ≈ dists
+        both_labels, both_dists = assign(C, X; chunk_size = 7, centroid_block = 5)
+        @test both_labels == labels && both_dists ≈ dists
         # Float64 stays; every other element type is computed in Float32.
         wide_labels, wide_dists = assign(Float64.(C), Float64.(X))
         @test wide_labels == nearest && wide_dists isa Vector{Float64}
         @test assign(C, round.(Int, 10 .* X))[2] isa Vector{Float32}
         # A point on a centroid is at a distance that is never negative.
         @test all(>=(0), assign(C, C)[2])
+        # Empty queries return typed empty outputs.
+        @test assign(C, zeros(Float32, 7, 0)) == (Int[], Float32[])
+        @test assign(C, zeros(Float32, 7, 0); spherical = true) == (Int[], Float32[])
     end
 
     @testset "near tie and selected distance" begin
@@ -32,9 +40,11 @@ using LinearAlgebra: BLAS
         # expanded form ‖c‖² − 2⟨x, c⟩ + ‖x‖² is exact.
         centers = Float32[0 1]
         query = Float32[0.5 + 2.0f0^-12 0.5 - 2.0f0^-12 0.5]
-        labels, dists = assign(centers, query; chunk_size = 1)
-        @test labels == [2, 1, 1]                   # an exact tie goes to the lowest label
-        @test dists ≈ vec(minimum(all_distances(centers, query); dims = 1)) atol = 1.0e-7
+        for centroid_block in (4096, 1)
+            labels, dists = assign(centers, query; chunk_size = 1, centroid_block)
+            @test labels == [2, 1, 1]               # an exact tie goes to the lowest label
+            @test dists ≈ vec(minimum(all_distances(centers, query); dims = 1)) atol = 1.0e-7
+        end
     end
 
     @testset "runner-up" begin

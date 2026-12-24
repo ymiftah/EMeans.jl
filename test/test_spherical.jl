@@ -79,6 +79,14 @@ using JLArrays: JLArray
         cost = sum(2 .- 2 .* Float64.(similarity))
         @test cost ≈ sum(Float64, assign(r.centers, X)[2]) rtol = 1.0e-4
         @test cost <= last(r.objective) < first(r.objective)
+
+        r64 = emeans(Float64.(X), 15; spherical = true, nepochs = 2, rng = MersenneTwister(1))
+        @test r64.centers isa Matrix{Float64}
+        @test all(c -> isapprox(norm(c), 1; atol = 1.0e-12), eachcol(r64.centers))
+        @test is_mean_of_members(
+            r64.centers, Float64.(X), r64.assignments; rtol = 1.0e-10, direction = true
+        )
+        @test assign(r64, Float64.(X))[2] isa Vector{Float64}
     end
 
     @testset "revival, on the host and on a device" begin
@@ -94,6 +102,11 @@ using JLArrays: JLArray
             @test device.assignments == host.assignments
             @test Array(device.centers) ≈ host.centers rtol = 1.0e-4
             @test device.objective ≈ host.objective rtol = 1.0e-5
+            if revival === :cost
+                @test host.handover_stats !== nothing
+                @test host.counts == [count(==(j), host.assignments) for j in 1:15]
+                @test is_mean_of_members(host.centers, X, host.assignments; direction = true)
+            end
         end
     end
 end

@@ -131,6 +131,23 @@ using EMeans: add!, search_2nn
         idx = IndexIVFFlat(C[:, 1:4]; nprobe = 2)
         l, dists = assign(idx, X[:, 1:5])
         @test all(iszero, l) && all(isinf, dists)
+        # Empty query matrix returns typed empty outputs.
+        el, ed = assign(idx, zeros(Float32, d, 0))
+        @test el isa Vector{Int} && ed isa Vector{Float32} && isempty(el) && isempty(ed)
+        sl1, sd1, sl2, sd2 = search_2nn(idx, zeros(Float32, d, 0))
+        @test all(isempty, (sl1, sd1, sl2, sd2))
+
+        # Re-populating with zero fine centroids clears the index.
+        populated = IndexIVFFlat(C, nlist; nprobe = nlist, rng = MersenneTwister(10))
+        add!(populated, zeros(Float32, d, 0))
+        cl, cdists = assign(populated, X[:, 1:5])
+        @test all(iszero, cl) && all(isinf, cdists)
+
+        # nprobe > nlist clamps to nlist and matches exact assignment.
+        clamped = IndexIVFFlat(C, nlist; nprobe = nlist + 10, rng = MersenneTwister(1))
+        @test clamped.nprobe == nlist
+        @test assign(clamped, X; nprobe = nlist + 10)[1] == exact_labels
+
         @test_throws DimensionMismatch add!(idx, randn(Float32, d + 1, 10))
         @test_throws DimensionMismatch assign(idx, randn(Float32, d + 1, 5))
         @test_throws ArgumentError assign(idx, X; nprobe = 0)

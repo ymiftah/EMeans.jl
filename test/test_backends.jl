@@ -47,6 +47,10 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
         @test_throws ArgumentError assign(
             DEVICE.array(C), DEVICE.array(X); centroid_block = 0
         )
+        # Empty query matrix on device returns typed empty device arrays.
+        el, ed = assign(DEVICE.array(C), DEVICE.array(zeros(Float32, 8, 0)))
+        @test el isa DeviceArray{Int} && ed isa DeviceArray{Float32}
+        @test isempty(el) && isempty(ed)
     end
 
     @testset "runner-up and batch statistics" begin
@@ -362,5 +366,52 @@ using EMeans: KernelWorkspace, load_points!, accumulate_loaded!
             @test Array(l64) == exact_l
             @test Array(d64) ≈ assign(Float64.(Ci), Float64.(Xi))[2] rtol = 1.0e-12
         end
+
+        # Approximate search (nprobe < nlist) and nprobe monotonicity on device.
+        aidx = IndexIVFFlat(DEVICE.array(Ci), nlist; nprobe = 2, rng = MersenneTwister(2))
+        al, ad = assign(aidx, Xi_dev)
+        @test mean(Array(al) .== exact_l) > 0.3
+        @test all(Array(ad) .>= exact_d .- 1.0f-4)
+        d1_mean = mean(Array(assign(aidx, Xi_dev; nprobe = 1)[2]))
+        d2_mean = mean(Array(ad))
+        dfull_mean = mean(Array(assign(aidx, Xi_dev; nprobe = nlist)[2]))
+        @test d1_mean >= d2_mean - 1.0f-4
+        @test d2_mean >= dfull_mean - 1.0f-4
+
+        # Lowest-ID tie-breaking on device.
+        twins = hcat(Ci[:, 5], Ci, Ci[:, 5])
+        tidx = IndexIVFFlat(DEVICE.array(twins[:, 1:4]); nprobe = 4)
+        EMeans.add!(tidx, DEVICE.array(twins))
+        tl1, _, tl2, _ = EMeans.search_2nn(tidx, DEVICE.array(twins[:, 1:1]))
+        @test (Array(tl1)[1], Array(tl2)[1]) == (1, 6)
+
+        # Partially empty lists & 1-centroid probed set on device.
+        coarse_two = Float32[0 100; 0 0]
+        pidx = IndexIVFFlat(DEVICE.array(coarse_two); nprobe = 1)
+        EMeans.add!(pidx, DEVICE.array(Float32[1; 0;;]))
+        q1_l1, q1_d1, q1_l2, q1_d2 = EMeans.search_2nn(pidx, DEVICE.array(Float32[2; 0;;]))
+        @test (Array(q1_l1)[1], Array(q1_l2)[1]) == (1, 0)
+        @test Array(q1_d1)[1] ≈ 1.0f0 && isinf(Array(q1_d2)[1])
+        # A query next to the empty list, with both lists probed.
+        q2_l1, q2_d1, q2_l2, q2_d2 = EMeans.search_2nn(
+            pidx, DEVICE.array(Float32[99; 0;;]); nprobe = 2
+        )
+        @test (Array(q2_l1)[1], Array(q2_l2)[1]) == (1, 0)
+        @test Array(q2_d1)[1] ≈ 98.0f0^2 && isinf(Array(q2_d2)[1])
+
+        # NaN query and empty query on device.
+        Xnan = copy(Xi[:, 1:4])
+        Xnan[3, 2] = NaN32
+        nl, nd = assign(idx, DEVICE.array(Xnan))
+        @test Array(nl)[2] == 0 && isinf(Array(nd)[2])
+        @test Array(nl)[1] == exact_l2[1]
+        el, ed = assign(idx, DEVICE.array(zeros(Float32, d, 0)))
+        @test el isa DeviceArray{Int} && ed isa DeviceArray{Float32}
+        @test isempty(el) && isempty(ed)
+
+        # Backend mismatch throws ArgumentError.
+        @test_throws ArgumentError assign(idx, Xi)
+        hidx = IndexIVFFlat(Ci, nlist; nprobe = nlist, rng = MersenneTwister(1))
+        @test_throws ArgumentError assign(hidx, Xi_dev)
     end
 end

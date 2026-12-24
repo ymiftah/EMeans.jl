@@ -138,25 +138,36 @@ end
     @testset "wide bias and centroids" begin
         # A batch beyond 2²⁴ points: Float32 sums and counts would stop increasing.
         m = 2^24 + 2
-        half = m ÷ 2
         points = fill(1.0f0, 1, m)
-        points[1, (half + 2):end] .= 99
+        points[1, end] = 99.0f0
         st = BalancedEmeansState(
             1,
             2,
             m;
-            nepochs = 1,
-            polish_epochs = 0,
+            nepochs = 3,
+            polish_epochs = 2,
             batch_size = m,
             alpha0 = 1,
             u = 1,
             cap = false,
             unused_threshold = 0,
         )
+        @test st.batch_sums isa Matrix{Float64}
+        @test st.batch_counts isa Vector{Float64}
         start_training!(st, Float32[0 100])
-        EMeans.train_batch!(st, points, 1:m)
+        train_on_batch!(st, points)
+        finish_pass!(st)
         @test st.centers == Float32[1 99]
-        @test st.bias == Float32[-1 / half, 1 / half]
+        bias_after_train = copy(st.bias)
+        @test bias_after_train == Float32[-(2^23) / (2^23 + 1), 2^23 / (2^23 + 1)]
+        for _ in 2:3
+            train_on_batch!(st, points)
+            finish_pass!(st)
+        end
+        @test finish_training!(st) == Float32[1 99]
+        @test st.bias[1] < bias_after_train[1]
+        @test st.bias[2] > bias_after_train[2]
+        @test st.bias[1] ≈ -st.bias[2]
     end
 
     @testset "partial batches are refused" begin
@@ -556,5 +567,11 @@ end
         )
         @test mean(Array(labels) .== host_labels) > 0.999
         @test Array(distances) ≈ host_distances rtol = 1.0e-4
+        unbiased_labels, unbiased_distances = assign(device, JLArray(X); biased = false)
+        @test unbiased_labels isa JLArray{Int} && unbiased_distances isa JLArray{Float32}
+        @test Array(unbiased_labels) == Array(assign(device.centers, JLArray(X))[1])
+        empty_labels, empty_distances = assign(device, JLArray(zeros(Float32, 6, 0)))
+        @test empty_labels isa JLArray{Int} && empty_distances isa JLArray{Float32}
+        @test isempty(empty_labels) && isempty(empty_distances)
     end
 end
