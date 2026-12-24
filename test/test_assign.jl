@@ -1,6 +1,7 @@
 # Nearest-centroid assignment and the per-batch statistics, against brute force.
 using EMeans: AssignWorkspace, assign_block!, column_norms!, accumulate_block!
 using EMeans: load_points!, rows_energy, group_labels!
+using LinearAlgebra: BLAS
 
 @testset "assign" begin
     rng = MersenneTwister(1)
@@ -131,6 +132,70 @@ using EMeans: load_points!, rows_energy, group_labels!
         @test minimal.labels[1:100] == nearest[1:100]
         @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, second = true)
         @test_throws ArgumentError assign_block!(minimal, 100, C, cn; rows, energy = true)
+    end
+
+    @testset "tasks with serial BLAS and threaded BLAS agree" begin
+        # Several tiles of points and of centroids, dyadic data so that every
+        # score is exact, and many ties.
+        rng = MersenneTwister(4)
+        for (n, k) in ((1, 1), (15, 700), (513, 256), (4100, 301))
+            points, centers = Float32.(rand(rng, -3:3, 6, n)), Float32.(rand(rng, -3:3, 6, k))
+            norms = column_norms!(zeros(Float32, k), centers)
+            distances = Float32.(all_distances(centers, points))
+            order = [partialsortperm(distances[:, i], 1:min(k, 2)) for i in 1:n]
+            for second in (false, true), block in (EMeans.CENTROID_BLOCK, 100)
+                ws = AssignWorkspace{Float32}(6, k, n; centroid_block = block)
+                ws.rows .= points
+                runs = (
+                    () -> EMeans.assign_threaded_blas!(
+                        ws, n, centers, norms, ws.rows, second, false, false
+                    ),
+                    (
+                        () -> EMeans.assign_tiled!(
+                            ws, n, centers, norms, ws.rows, second, false, false, tile, ntasks
+                        ) for (tile, ntasks) in ((512, 1), (512, min(3, cld(n, 512))), (16, min(7, cld(n, 16))))
+                    )...,
+                )
+                for run in runs
+                    fill!(ws.labels, -1)
+                    fill!(ws.second_labels, -1)
+                    run()
+                    @test ws.labels == first.(order)
+                    @test ws.distances == [distances[order[i][1], i] for i in 1:n]
+                    if second && k > 1
+                        @test ws.second_labels == last.(order)
+                        @test ws.second_distances == [distances[order[i][2], i] for i in 1:n]
+                    end
+                end
+            end
+        end
+        # The parts of the buffer that the tasks use never exceed it.
+        for m in (0:70..., 511:514..., 2047:2050..., 100_000), k in (1, 3, 300, 10^6)
+            tile, ntasks = EMeans.tiling(m, 64, k)
+            @test ntasks <= Threads.nthreads() && tile % 16 == 0 && 16 <= tile <= EMeans.TILE_POINTS
+            @test ntasks == 0 || ntasks == max(cld(m, tile), 1) || ntasks * tile <= m
+        end
+    end
+
+    @testset "BLAS threads are given back" begin
+        threads = BLAS.get_num_threads()
+        try
+            BLAS.set_num_threads(2)
+            inside = EMeans.with_serial_blas() do
+                nested = EMeans.with_serial_blas(BLAS.get_num_threads)
+                return (nested, BLAS.get_num_threads())
+            end
+            @test inside == (1, 1)
+            @test BLAS.get_num_threads() == 2
+            @test_throws ErrorException EMeans.with_serial_blas(() -> error("stop"))
+            @test BLAS.get_num_threads() == 2
+            # Several callers at once, each with the right answer.
+            results = fetch.([Threads.@spawn(assign(C, X)) for _ in 1:20])
+            @test all(==(first(results)), results) && first(results)[1] == nearest
+            @test BLAS.get_num_threads() == 2 && EMeans.SERIAL_BLAS.users == 0
+        finally
+            BLAS.set_num_threads(threads)
+        end
     end
 
     @testset "tile boundaries and edge counts" begin

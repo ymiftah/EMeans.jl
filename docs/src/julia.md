@@ -46,4 +46,4 @@ labels, distances = assign(r, Xg)     # stays on device (CuArrays)
 ## Tiling and threading
 
 - **`chunk_size`** and **`centroid_block`** (default `4096`): Control the point-chunk and centroid-block sizes used to tile distance buffers on both CPU and GPU, bounding peak memory for large `n` or `k`.
-- **CPU threads:** Multi-threaded CPU paths use Julia's thread pool (`julia -t auto` or `JULIA_NUM_THREADS`).
+- **CPU threads:** Start Julia with one thread per core (`julia -t auto` or `JULIA_NUM_THREADS`): this is what makes the CPU code fast, and there is no need to set the number of BLAS threads. Each Julia thread then assigns its own tiles of points with single-threaded BLAS. For the time of each assignment the number of BLAS threads, a setting of the whole process, is lowered to 1 and then given back, so avoid changing it with `BLAS.set_num_threads` while a fit is running in another task. When Julia has fewer threads than BLAS (as with plain `julia`), large products are left to multi-threaded BLAS instead.

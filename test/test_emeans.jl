@@ -113,6 +113,36 @@
         plain = emeans(X, 8; rng = MersenneTwister(5), kwargs...)
         @test (loose.centers, loose.assignments) == (plain.centers, plain.assignments)
         @test_throws ArgumentError emeans(X, 8; max_points_per_centroid = 0)
+        # The initial centroids are points of the subset, as in the reference;
+        # columns or centroids given by the caller are taken as they are.
+        subset = EMeans.training_subset(X, 8, 10, MersenneTwister(5))
+        inside = Set(eachcol(X[:, subset]))
+        for init in (:rand, :kmpp), seed in 1:5
+            seeds = EMeans.initial_centers(init, X, 8, MersenneTwister(seed), subset)
+            @test allunique(eachcol(seeds)) && all(in(inside), eachcol(seeds))
+        end
+        @test EMeans.initial_centers(1:8, X, 8, MersenneTwister(1), subset) == X[:, 1:8]
+        @test EMeans.initial_centers(X[:, 1:8], X, 8, MersenneTwister(1), subset) == X[:, 1:8]
+    end
+
+    @testset "k-means++ seeding" begin
+        # Large enough for several tasks; the slow definition alongside.
+        for X in (randn(MersenneTwister(1), Float32, 16, 20_000), rand(MersenneTwister(2), 0:9, 5, 300))
+            rng = MersenneTwister(3)
+            indices = [rand(rng, axes(X, 2))]
+            while length(indices) < 6
+                costs = vec(minimum(all_distances(X[:, indices], X); dims = 1))
+                push!(indices, EMeans.weighted_index(rng, costs))
+            end
+            @test EMeans.kmpp_indices(MersenneTwister(3), X, 6) == indices
+        end
+        # The distances are computed in place: no more memory than the costs need.
+        X = randn(MersenneTwister(1), Float32, 16, 20_000)
+        @test @allocated(EMeans.kmpp_indices(MersenneTwister(3), X, 6)) < 3 * 8 * 20_000
+        X = randn(MersenneTwister(4), Float32, 3, 50)
+        @test length(unique(EMeans.kmpp_indices(MersenneTwister(1), X, 50))) == 50
+        X[2, 7] = NaN32
+        @test_throws ArgumentError EMeans.kmpp_indices(MersenneTwister(1), X, 5)
     end
 
     @testset "fresh runs are deterministic and leave the global generator alone" begin

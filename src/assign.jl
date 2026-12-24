@@ -5,9 +5,31 @@
 # inner products are stored point-major (points × centroids), so that the
 # selection runs, for each centroid, over consecutive points: a branch-free
 # loop that vectorises, where a scan over the centroids of one point does not.
+#
+# The work is split into tiles of points and centroids whose inner products
+# fit in the cache of one core. Each Julia task computes the products of its
+# tile with single-threaded BLAS and selects from them at once, before they
+# leave the cache. When BLAS has more threads to offer than Julia, as in a
+# session started with one thread, BLAS is given large blocks instead.
 
 "Largest number of centroids scored in one BLAS call."
 const CENTROID_BLOCK = 4096
+
+"Most points of a tile: its running best stays in the L1 cache."
+const TILE_POINTS = 512
+
+"Most centroids of a tile: with `TILE_POINTS`, the inner products stay in the L2 cache."
+const TILE_CENTROIDS = 256
+
+"Fewest points worth giving to a task of their own."
+const TILE_POINTS_MIN = 16
+
+"Most points, and most scores, of a block given to threaded BLAS: they stay in the L3 cache."
+const THREADED_POINTS = 4096
+const THREADED_SCORES = 2^22
+
+"Multiplications worth starting a task for."
+const TASK_WORK = 2^18
 
 "Default budget, in elements, of the inner-product buffer."
 const GRAM_BUDGET = 2^24
@@ -18,11 +40,14 @@ abstract type AbstractWorkspace{T <: AbstractFloat} end
 "Workspace of the threaded host code, for blocks of at most `chunk` points."
 mutable struct AssignWorkspace{T <: AbstractFloat} <: AbstractWorkspace{T}
     const rows::Matrix{T}        # d × chunk: the points of the block
-    const gram::Matrix{T}        # chunk × centroid_block: inner products, point-major
+    const gram::Matrix{T}        # room for chunk × centroid_block inner products, point-major
     const distances::Vector{T}
     const labels::Vector{Int}
     const second_distances::Vector{T}   # runner-up, filled on request
     const second_labels::Vector{Int}
+    # Labels during the selection: as wide as a Float32, so that both vectorise alike.
+    const running_labels::Vector{Int32}
+    const running_second::Vector{Int32}
     const row_energy::Vector{Float64}   # ‖x‖² of each point, filled on request
     energy_points::Int                  # points of `rows` that `row_energy` holds
     # Grouping of the points by label, for `accumulate_block!`.
@@ -40,6 +65,7 @@ function AssignWorkspace{T}(
     ) where {T}
     centroid_block >= 1 ||
         throw(ArgumentError("centroid_block must be positive, got $centroid_block"))
+    k <= typemax(Int32) || throw(ArgumentError("at most $(typemax(Int32)) centroids, got $k"))
     block = min(Int(k), Int(centroid_block))
     chunk = if chunk_size === nothing
         min(clamp(GRAM_BUDGET ÷ block, 1024, 65536), max(Int(max_points), 1))
@@ -55,6 +81,8 @@ function AssignWorkspace{T}(
         Vector{Int}(undef, chunk),
         Vector{T}(undef, minimal ? 0 : chunk),
         Vector{Int}(undef, minimal ? 0 : chunk),
+        Vector{Int32}(undef, chunk),
+        Vector{Int32}(undef, minimal ? 0 : chunk),
         zeros(Float64, minimal ? 0 : chunk),
         0,
         Vector{Int}(undef, minimal ? 0 : chunk),
@@ -64,14 +92,40 @@ end
 
 chunk_length(ws::AbstractWorkspace) = size(ws.gram, 1)
 
+"Fewest values to update for which `foreach_range` starts tasks."
+const PARALLEL_WORK = 32768
+
+"""
+    foreach_range(f, n, work)
+
+Call `f(range)` for ranges that cover `1:n`: a single one, or one per task
+when `work`, the number of values to update in all, is above
+`$PARALLEL_WORK`. `f` must treat the indices independently.
+"""
+function foreach_range(f::F, n::Int, work::Int) where {F}
+    ntasks = work > PARALLEL_WORK ? min(Threads.nthreads(), n) : 1
+    ntasks <= 1 && return f(1:n)
+    @sync for t in 1:ntasks
+        range = ((n * (t - 1)) ÷ ntasks + 1):((n * t) ÷ ntasks)
+        Threads.@spawn f(range)
+    end
+    return nothing
+end
+
 "Squared norm of each column (host matrix specialization; generic GPU version in kernels.jl)."
 function column_norms!(out::Vector, A::Matrix)
-    @inbounds for j in axes(A, 2)
-        s = zero(eltype(out))
-        @simd for l in axes(A, 1)
-            s += abs2(A[l, j])
+    length(out) == size(A, 2) ||
+        throw(DimensionMismatch("$(length(out)) norms for $(size(A, 2)) columns"))
+    # Reading a value here costs several times less than updating one.
+    foreach_range(size(A, 2), length(A) ÷ 8) do range
+        @inbounds for j in range
+            s = zero(eltype(out))
+            @simd for l in axes(A, 1)
+                s += abs2(A[l, j])
+            end
+            out[j] = s
         end
-        out[j] = s
+        return nothing
     end
     return out
 end
@@ -126,16 +180,57 @@ function set_labels_host!(ws::AssignWorkspace, labels::Vector{Int}, first::Integ
     return nothing
 end
 
-"Most points per task in the selection: their running best stays in the L1 cache."
-const SELECT_TILE = 1024
+"Users of `with_serial_blas` at the moment, and the BLAS threads to give back after the last."
+mutable struct SerialBLAS
+    const lock::ReentrantLock
+    users::Int
+    threads::Int
+end
+const SERIAL_BLAS = SerialBLAS(ReentrantLock(), 0, 1)
 
 """
-Fewest points per task in the selection, so that each task has work to
-vectorise. Blocks of at most this many points are selected on one task, which
-for a very large `k` can be slower than spreading their few points over the
-threads.
+    with_serial_blas(f)
+
+Run `f` with BLAS on one thread, so that Julia tasks can each call it without
+competing for the cores. The number of BLAS threads is a setting of the whole
+process: it is given back when the last concurrent call returns.
 """
-const SELECT_TILE_MIN = 64
+function with_serial_blas(f::F) where {F}
+    lock(SERIAL_BLAS.lock) do
+        if SERIAL_BLAS.users == 0
+            SERIAL_BLAS.threads = BLAS.get_num_threads()
+            SERIAL_BLAS.threads > 1 && BLAS.set_num_threads(1)
+        end
+        SERIAL_BLAS.users += 1
+    end
+    try
+        return f()
+    finally
+        lock(SERIAL_BLAS.lock) do
+            SERIAL_BLAS.users -= 1
+            if SERIAL_BLAS.users == 0 && SERIAL_BLAS.threads > 1
+                BLAS.set_num_threads(SERIAL_BLAS.threads)
+            end
+        end
+    end
+end
+
+"""
+    tiling(m, d, k) -> (tile, ntasks)
+
+Points per tile and number of tasks to assign `m` points to `k` centroids in
+dimension `d`; `ntasks == 0` when the work is better left to threaded BLAS.
+"""
+function tiling(m::Int, d::Int, k::Int)
+    # In floating point: the product may exceed an Int.
+    worthwhile = Float64(m) * d * k / TASK_WORK
+    tasks_of(threads) = trunc(Int, clamp(worthwhile, 1, threads))
+    tasks = tasks_of(Threads.nthreads())
+    # Multiples of 16 points: 64 bytes of Float32, so that no two tasks share a cache line.
+    tile = min(cld(max(cld(m, tasks), TILE_POINTS_MIN), 16) * 16, TILE_POINTS)
+    ntasks = clamp(cld(m, tile), 1, tasks)
+    return tile, ntasks >= tasks_of(BLAS.get_num_threads()) ? ntasks : 0
+end
 
 """
     assign_block!(ws, m, centers, cnorm; second=false, raw=false, energy=false,
@@ -162,10 +257,12 @@ summed in `Float64`; `rows_energy` reads them back when they are those of
 `rows` replaces the points of `ws.rows`, for instance by columns of the data
 themselves. `need_objective` is used by the device workspace only.
 
-The centroids are scored in blocks of `size(ws.gram, 2)`: one BLAS call per
-block into the point-major `ws.gram`, then a threaded selection over tiles of
-at most `$SELECT_TILE` points. Each point's result depends only on its own
-scores, so it does not depend on the number of threads or the tiling.
+The work is divided into tiles of at most `$TILE_POINTS` points and
+`$TILE_CENTROIDS` centroids, no more than `size(ws.gram, 2)`: a task computes
+the inner products of a tile into its own part of `ws.gram`, then selects from
+them. Where BLAS has more threads than Julia can use, larger blocks are scored
+instead, with one threaded BLAS call each. Each point's result depends only on
+its own scores, so it does not depend on the number of tasks or the tiling.
 """
 function assign_block!(
         ws::AssignWorkspace{T},
@@ -180,7 +277,6 @@ function assign_block!(
     ) where {T}
     k = size(centers, 2)
     k >= 1 || throw(ArgumentError("there are no centroids"))
-    block = size(ws.gram, 2)
     # The selection writes the per-point buffers without bounds checks.
     0 <= m <= size(ws.gram, 1) || throw(
         ArgumentError("the workspace holds $(size(ws.gram, 1)) points, not $m")
@@ -195,14 +291,11 @@ function assign_block!(
         ArgumentError("this workspace keeps no row energy; build it with minimal=false")
     )
     ws.energy_points = 0
-    for first in 1:block:k
-        width = min(block, k - first + 1)
-        gram = view(ws.gram, 1:m, 1:width)
-        mul!(gram, rows', view(centers, :, first:(first + width - 1)), T(-2), T(0))
-        select_block!(
-            ws, gram, cnorm, rows, m, first - 1, second, raw, energy,
-            first == 1, first + width - 1 == k,
-        )
+    tile, ntasks = tiling(Int(m), size(centers, 1), k)
+    if ntasks == 0
+        assign_threaded_blas!(ws, Int(m), centers, cnorm, rows, second, raw, energy)
+    else
+        assign_tiled!(ws, Int(m), centers, cnorm, rows, second, raw, energy, tile, ntasks)
     end
     any(iszero, view(ws.labels, 1:m)) && throw_no_nearest()
     # The energies stand for `ws.rows` only when the points came from its first `m` columns.
@@ -216,52 +309,153 @@ function assign_block!(
     return nothing
 end
 
-# Behind a function barrier, so that the threaded closure captures nothing
-# that the loop above rebinds.
-function select_block!(
-        ws::AssignWorkspace{T}, gram, cnorm, rows, m, offset, second, raw, energy, init, final
-    ) where {T}
-    raw_tile = clamp(cld(m, Threads.nthreads()), SELECT_TILE_MIN, SELECT_TILE)
-    # Round up to 16 elements (64 bytes for Float32) to avoid false sharing at tile ends.
-    tile = cld(raw_tile, 16) * 16
-    Threads.@threads for lo in 1:tile:m
-        hi = min(lo + tile - 1, m)
-        if second
-            select_tile2!(
-                ws.distances, ws.labels, ws.second_distances, ws.second_labels,
-                gram, cnorm, offset, lo, hi, init,
-            )
-        else
-            select_tile!(ws.distances, ws.labels, gram, cnorm, offset, lo, hi, init)
+"The first `m * width` elements of `gram` past `offset`, as an `m × width` matrix."
+function gram_part(gram::Matrix, offset::Int, m::Int, width::Int)
+    return reshape(view(vec(gram), (offset + 1):(offset + m * width)), m, width)
+end
+
+"Assign on `ntasks` tasks, each with single-threaded BLAS, tile by tile."
+function assign_tiled!(ws, m, centers, cnorm, rows, second, raw, energy, tile, ntasks)
+    # Task `s` starts with tile `s`, then takes the next one nobody has.
+    next = Threads.Atomic{Int}(ntasks + 1)
+    args = (ws, m, centers, cnorm, rows, second, raw, energy, tile, next)
+    with_serial_blas() do
+        @sync begin
+            for s in 2:ntasks
+                Threads.@spawn assign_tiles!(args..., s)
+            end
+            assign_tiles!(args..., 1)
         end
+    end
+    return nothing
+end
+
+function assign_tiles!(
+        ws::AssignWorkspace{T}, m::Int, centers, cnorm, rows, second::Bool, raw::Bool,
+        energy::Bool, tile::Int, next::Threads.Atomic{Int}, task::Int,
+    ) where {T}
+    k = size(centers, 2)
+    block = min(size(ws.gram, 2), TILE_CENTROIDS)
+    # The parts of `gram` do not overlap and fit: with a single tile per task
+    # they hold `m` points together, and with more every task has a full tile.
+    offset = (task - 1) * tile * block
+    t = task
+    while (t - 1) * tile < m
+        lo = (t - 1) * tile + 1
+        hi = min(t * tile, m)
+        points = view(rows, :, lo:hi)'
+        for first in 1:block:k
+            width = min(block, k - first + 1)
+            gram = gram_part(ws.gram, offset, hi - lo + 1, width)
+            mul!(gram, points, view(centers, :, first:(first + width - 1)), T(-2), T(0))
+            select!(ws, gram, cnorm, first - 1, lo, hi, 1 - lo, second, first == 1)
+        end
+        finish_tile!(ws, rows, lo, hi, second, raw, energy)
+        t = Threads.atomic_add!(next, 1)
+    end
+    return nothing
+end
+
+"Assign with threaded BLAS over blocks of points and centroids, and a threaded selection."
+function assign_threaded_blas!(
+        ws::AssignWorkspace{T}, m::Int, centers, cnorm, rows, second, raw, energy
+    ) where {T}
+    k = size(centers, 2)
+    block = min(size(ws.gram, 2), THREADED_SCORES ÷ min(m, THREADED_POINTS))
+    for start in 1:THREADED_POINTS:m
+        stop = min(start + THREADED_POINTS - 1, m)
+        points = view(rows, :, start:stop)'
+        for first in 1:block:k
+            width = min(block, k - first + 1)
+            gram = gram_part(ws.gram, 0, stop - start + 1, width)
+            mul!(gram, points, view(centers, :, first:(first + width - 1)), T(-2), T(0))
+            select_block!(
+                ws, gram, cnorm, rows, start, stop, first - 1, second, raw, energy,
+                first == 1, first + width - 1 == k,
+            )
+        end
+    end
+    return nothing
+end
+
+# Behind a function barrier, so that the threaded closure captures nothing
+# that the loops above rebind.
+function select_block!(
+        ws::AssignWorkspace, gram, cnorm, rows, start, stop, offset, second, raw, energy,
+        init, final,
+    )
+    share = max(cld(stop - start + 1, Threads.nthreads()), 4 * TILE_POINTS_MIN)
+    tile = min(cld(share, 16) * 16, TILE_POINTS)
+    Threads.@threads for lo in start:tile:stop
+        hi = min(lo + tile - 1, stop)
+        select!(ws, gram, cnorm, offset, lo, hi, 1 - start, second, init)
         final && finish_tile!(ws, rows, lo, hi, second, raw, energy)
     end
     return nothing
 end
 
+"Select among the scores of `gram` for the points `lo:hi` of `ws`, with or without runner-up."
+function select!(ws::AssignWorkspace, gram, cnorm, offset, lo, hi, shift, second, init)
+    if second
+        select_tile2!(
+            ws.distances, ws.running_labels, ws.second_distances, ws.running_second,
+            gram, cnorm, offset, lo, hi, shift, init,
+        )
+    else
+        select_tile!(ws.distances, ws.running_labels, gram, cnorm, offset, lo, hi, shift, init)
+    end
+    return nothing
+end
+
+@inline function keep_best(best, label, s, j)
+    better = s < best
+    return ifelse(better, s, best), ifelse(better, j, label)
+end
+
+@inline function keep_best2(best, label, next, next_label, s, j)
+    first, second = s < best, s < next
+    return (
+        ifelse(first, s, best),
+        ifelse(first, j, label),
+        ifelse(first, best, ifelse(second, s, next)),
+        ifelse(first, label, ifelse(second, j, next_label)),
+    )
+end
+
 """
-Lowest score `cnorm[offset + j] + gram[i, j]` of the points `lo:hi`, merged
-into `best` and `labels` (started afresh with `init`). The loop runs over
-points for each centroid: strict `<` in increasing label order keeps the
-lowest label on ties, and a NaN score never wins.
+Lowest score `cnorm[offset + j] + gram[i + shift, j]` of the points `lo:hi`,
+merged into `best` and `labels` (started afresh with `init`). The loop runs
+over points for four centroids at a time: strict `<` in increasing label order
+keeps the lowest label on ties, and a NaN score never wins.
 """
-function select_tile!(best, labels, gram, cnorm, offset, lo, hi, init)
+function select_tile!(best, labels, gram, cnorm, offset, lo, hi, shift, init)
     T = eltype(best)
+    width = size(gram, 2)
+    fours = width - width % 4
     @inbounds begin
         if init
             @simd for i in lo:hi
                 best[i] = T(Inf)
-                labels[i] = 0
+                labels[i] = Int32(0)
             end
         end
-        for j in axes(gram, 2)
-            c = cnorm[offset + j]
-            label = offset + j
+        for j in 1:4:fours
+            c1, c2 = cnorm[offset + j], cnorm[offset + j + 1]
+            c3, c4 = cnorm[offset + j + 2], cnorm[offset + j + 3]
+            label = Int32(offset + j)
             @simd for i in lo:hi
-                s = c + gram[i, j]
-                better = s < best[i]
-                best[i] = ifelse(better, s, best[i])
-                labels[i] = ifelse(better, label, labels[i])
+                b, l = best[i], labels[i]
+                b, l = keep_best(b, l, c1 + gram[i + shift, j], label)
+                b, l = keep_best(b, l, c2 + gram[i + shift, j + 1], label + Int32(1))
+                b, l = keep_best(b, l, c3 + gram[i + shift, j + 2], label + Int32(2))
+                b, l = keep_best(b, l, c4 + gram[i + shift, j + 3], label + Int32(3))
+                best[i], labels[i] = b, l
+            end
+        end
+        for j in (fours + 1):width
+            c, label = cnorm[offset + j], Int32(offset + j)
+            @simd for i in lo:hi
+                best[i], labels[i] = keep_best(best[i], labels[i], c + gram[i + shift, j], label)
             end
         end
     end
@@ -269,30 +463,38 @@ function select_tile!(best, labels, gram, cnorm, offset, lo, hi, init)
 end
 
 "As `select_tile!`, keeping the runner-up too: on ties it is the higher label."
-function select_tile2!(best, labels, next, next_labels, gram, cnorm, offset, lo, hi, init)
+function select_tile2!(best, labels, next, next_labels, gram, cnorm, offset, lo, hi, shift, init)
     T = eltype(best)
+    width = size(gram, 2)
+    fours = width - width % 4
     @inbounds begin
         if init
             @simd for i in lo:hi
                 best[i] = T(Inf)
-                labels[i] = 0
+                labels[i] = Int32(0)
                 next[i] = T(Inf)
-                next_labels[i] = 0
+                next_labels[i] = Int32(0)
             end
         end
-        for j in axes(gram, 2)
-            c = cnorm[offset + j]
-            label = offset + j
+        for j in 1:4:fours
+            c1, c2 = cnorm[offset + j], cnorm[offset + j + 1]
+            c3, c4 = cnorm[offset + j + 2], cnorm[offset + j + 3]
+            label = Int32(offset + j)
             @simd for i in lo:hi
-                s = c + gram[i, j]
-                b1, b2 = best[i], next[i]
-                l1 = labels[i]
-                lt1 = s < b1
-                lt2 = s < b2
-                next[i] = ifelse(lt1, b1, ifelse(lt2, s, b2))
-                next_labels[i] = ifelse(lt1, l1, ifelse(lt2, label, next_labels[i]))
-                best[i] = ifelse(lt1, s, b1)
-                labels[i] = ifelse(lt1, label, l1)
+                b, l, n, o = best[i], labels[i], next[i], next_labels[i]
+                b, l, n, o = keep_best2(b, l, n, o, c1 + gram[i + shift, j], label)
+                b, l, n, o = keep_best2(b, l, n, o, c2 + gram[i + shift, j + 1], label + Int32(1))
+                b, l, n, o = keep_best2(b, l, n, o, c3 + gram[i + shift, j + 2], label + Int32(2))
+                b, l, n, o = keep_best2(b, l, n, o, c4 + gram[i + shift, j + 3], label + Int32(3))
+                best[i], labels[i], next[i], next_labels[i] = b, l, n, o
+            end
+        end
+        for j in (fours + 1):width
+            c, label = cnorm[offset + j], Int32(offset + j)
+            @simd for i in lo:hi
+                best[i], labels[i], next[i], next_labels[i] = keep_best2(
+                    best[i], labels[i], next[i], next_labels[i], c + gram[i + shift, j], label
+                )
             end
         end
     end
@@ -308,6 +510,8 @@ function finish_tile!(ws::AssignWorkspace{T}, rows, lo, hi, second, raw, energy)
     best, labels = ws.distances, ws.labels
     next, next_labels = ws.second_distances, ws.second_labels
     @inbounds for i in lo:hi
+        labels[i] = ws.running_labels[i]
+        second && (next_labels[i] = ws.running_second[i])
         if energy
             e = 0.0
             @simd for l in axes(rows, 1)

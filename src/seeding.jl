@@ -26,17 +26,43 @@ function kmpp_indices(rng::AbstractRNG, X::AbstractMatrix{<:Real}, k::Integer)
     costs = fill(Inf, n)
     for j in 2:k
         last = indices[j - 1]
-        _, distances = assign(X[:, last:last], X)
-        costs .= min.(costs, max.(host_array(distances), 0))
+        lower_costs!(costs, X, last)
         costs[last] = 0
         indices[j] = weighted_index(rng, costs)
     end
     return indices
 end
 
+"Lower the cost of each column of `X` to its squared distance to column `j`, when smaller."
+function lower_costs!(costs::Vector{Float64}, X::AbstractMatrix{<:Real}, j::Int)
+    if !(KA.get_backend(X) isa KA.CPU)
+        _, distances = assign(X[:, j:j], X)
+        costs .= min.(costs, max.(host_array(distances), 0))
+        return costs
+    end
+    chosen = convert(Vector{state_eltype(eltype(X))}, X[:, j])
+    foreach_range(length(costs), length(X) ÷ 8) do range
+        lower_costs!(costs, X, chosen, range)
+    end
+    return costs
+end
+
+# Behind a function barrier, which gives the loop the element type of `chosen`.
+function lower_costs!(costs::Vector{Float64}, X, chosen::Vector{T}, range) where {T}
+    @inbounds for i in range
+        distance = zero(T)
+        @simd for l in eachindex(chosen)
+            distance += abs2(T(X[l, i]) - chosen[l])
+        end
+        costs[i] = min(costs[i], distance)
+    end
+    return nothing
+end
+
 "An index drawn with probability proportional to `weights`; uniformly when they are all zero."
 function weighted_index(rng::AbstractRNG, weights::Vector{Float64})
     total = sum(weights)
+    isfinite(total) || throw_no_nearest()
     total > 0 || return rand(rng, eachindex(weights))
     target = rand(rng) * total
     chosen = firstindex(weights)
@@ -65,7 +91,14 @@ function training_subset(X, k, max_points_per_centroid, rng)
     return sort!(sample_indices(rng, size(X, 2), limit))
 end
 
-function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
+"""
+    initial_centers(init, X, k, rng, subset=nothing)
+
+The `k` initial centroids: `init` itself when it is a matrix, the columns of
+`X` it lists, or columns drawn by the method it names, among those of `subset`
+when training is limited to them.
+"""
+function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng, subset = nothing)
     init = one_based(init)
     size(init) == (size(X, 1), k) || throw(
         DimensionMismatch(
@@ -75,15 +108,19 @@ function initial_centers(init::AbstractMatrix{<:Real}, X, k, rng)
     return init
 end
 
-function initial_centers(init::AbstractVector{<:Integer}, X, k, rng)
+function initial_centers(init::AbstractVector{<:Integer}, X, k, rng, subset = nothing)
     length(init) == k ||
         throw(ArgumentError("init holds $(length(init)) indices, expected $k"))
     checkbounds(X, :, init)
     return X[:, init]
 end
 
-function initial_centers(init, X, k, rng)
-    init === :rand && return X[:, sample_indices(rng, size(X, 2), k)]
+function initial_centers(init, X, k, rng, subset = nothing)
+    if init === :rand
+        subset === nothing && return X[:, sample_indices(rng, size(X, 2), k)]
+        return X[:, subset[sample_indices(rng, length(subset), k)]]
+    end
+    subset === nothing || (X = X[:, subset])
     init === :kmpp && return X[:, kmpp_indices(rng, X, k)]
     return X[:, foreign_seeds(init, X, k, rng)]
 end

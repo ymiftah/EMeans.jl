@@ -142,15 +142,38 @@ function choose_cost_splits(
     return donors[1:npairs], candidates[1:npairs]
 end
 
-column_norms64(A::Matrix) = [sum(x -> abs2(Float64(x)), col) for col in eachcol(A)]
-column_norms64(A::AbstractMatrix) = Float64.(host_array(vec(sum(abs2, A; dims = 1))))
+"""
+Norm of each column of `A`, on the host. The squares can leave the range of
+Float32 where the norms do not (see `axes_kernel!`): a host matrix sums them in
+Float64, a device one scales each column by its largest absolute value first.
+"""
+function axis_norms(A::Matrix)
+    norms = Vector{Float64}(undef, size(A, 2))
+    foreach_range(size(A, 2), length(A) ÷ 8) do range
+        @inbounds for j in range
+            s = 0.0
+            @simd for l in axes(A, 1)
+                s += abs2(Float64(A[l, j]))
+            end
+            norms[j] = sqrt(s)
+        end
+        return nothing
+    end
+    return norms
+end
+function axis_norms(A::AbstractMatrix)
+    largest = maximum(abs, A; dims = 1)
+    divisor = ifelse.(largest .> 0, largest, one(eltype(A)))
+    norms = largest .* sqrt.(sum(abs2, A ./ divisor; dims = 1))
+    return Float64.(host_array(vec(norms)))
+end
 
 "Revive the unused clusters of `st`; returns the number of splits."
 function revive_underused_clusters_by_splitting!(st::EmeansState)
     usage = host_array(st.usage)
     removal, stats = st.removal, st.axis_stats
     donors, targets = if removal !== nothing && stats !== nothing
-        norms = st.progress.axis_scale .* sqrt.(column_norms64(stats))
+        norms = st.progress.axis_scale .* axis_norms(stats)
         choose_cost_splits(Float64.(host_array(removal)), usage, norms)
     else
         choose_mass_splits(usage, st.unused_threshold, st.rng)

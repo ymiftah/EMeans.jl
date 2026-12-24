@@ -32,8 +32,8 @@ choosing.
   Normalise the points to unit norm first: this is not checked, and with
   other norms long points weigh more and the objective is not a cosine one.
 - `max_points_per_centroid`: when `X` has more than this many points per
-  cluster, train on a random subset of `max_points_per_centroid * k` points.
-  The other points get label 0. By default all points are used.
+  cluster, train on a random subset of `max_points_per_centroid * k` points,
+  from which `:rand` and `:kmpp` also draw. The other points get label 0. By default all points are used.
 - `capture_assignments=true`: keep the label of each point from the last pass.
 - `closing_handover=true`: after a cost-based revival in the last pass,
   relabel the points it concerns, so that each centroid is the mean of the
@@ -95,8 +95,8 @@ function emeans(
     display in (:none, :final, :iter) ||
         throw(ArgumentError("display must be :none, :final or :iter, got :$display"))
     T = state_eltype(eltype(X))
-    initial = initial_centers(init, X, k, rng)
     subset = training_subset(X, k, max_points_per_centroid, rng)
+    initial = initial_centers(init, X, k, rng, subset)
     trained = subset === nothing ? n : length(subset)
     st = EmeansState(
         d,
